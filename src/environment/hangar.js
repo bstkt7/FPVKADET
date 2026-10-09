@@ -77,15 +77,18 @@ export function createUHangar(scene, colliders, hx, hz, rotY = 0) {
     }
 
     // ── Лампы ───────────────────────────────────────────────────────────────
+    //  Светящиеся плафоны вместо 10 точечных источников: каждый PointLight
+    //  добавляет итерацию во фрагментный шейдер всем материалам сцены, а
+    //  визуально эмиссивные сферы выглядят так же.
     const lampZs = [-50, -25, 0, 25, 50];
     for (const lz of lampZs) {
         for (const lx of [-W / 4, W / 4]) {
-            const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), lampMat);
+            const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), lampMat);
             lamp.position.set(lx, H - 0.4, lz);
             group.add(lamp);
-            const light = new THREE.PointLight(0xfffadd, 1.0, 28);
-            light.position.set(lx, H - 0.4, lz);
-            group.add(light);
+            const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.35, 0.25, 8), metalMat);
+            cap.position.set(lx, H - 0.2, lz);
+            group.add(cap);
         }
     }
 
@@ -143,8 +146,9 @@ export function createUHangar(scene, colliders, hx, hz, rotY = 0) {
 
     // ── Расстановка препятствий по длине ─────────────────────────────────────
 
-    // Секция 1: z≈-45 — стена с проходом слева
-    addWallBarrier(-45, -8, 1);
+    // Секция 1: z≈-45 — стена с центральным проходом (кольцо трассы проходит
+    // точно через него: проём 7 м при габарите кольца 4.8 м)
+    addWallBarrier(-45, -3.5, 3.5);
 
     // Секция 2: z≈-30 — кластер ящиков и бочек у стен
     addBox(-W / 2 + 2,   -30, 1.5, 2.0, 1.5);
@@ -158,8 +162,8 @@ export function createUHangar(scene, colliders, hx, hz, rotY = 0) {
     addPole(0,  -11);
     addPole(5,  -15);
 
-    // Секция 4: z≈0  — стена с проходом справа
-    addWallBarrier(0, -2, 7);
+    // Секция 4: z≈0  — стена с центральным проходом
+    addWallBarrier(0, -3.5, 3.5);
 
     // Секция 5: z≈15 — ящики посередине
     addBox(-3, 15, 2, 3, 1.5);
@@ -173,7 +177,7 @@ export function createUHangar(scene, colliders, hx, hz, rotY = 0) {
     addBarrel(0, 31);
 
     // Секция 7: z≈45 — стена с центральным проходом
-    addWallBarrier(45, -3, 3);
+    addWallBarrier(45, -3.5, 3.5);
 
     scene.add(group);
 

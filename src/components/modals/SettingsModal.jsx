@@ -6,27 +6,27 @@ import { DRONE_CLASSES } from '../../physics.js';
 import {
     MAP_LABELS, WEATHER_LABELS,
     DRONE_MODE_LABELS, FLIGHT_MODE_LABELS,
-    CONTROLLER_TYPE_LABELS, QUALITY_LABELS,
+    CONTROLLER_TYPE_LABELS, QUALITY_LABELS, PAYLOAD_LABELS,
 } from '../../config/labels.js';
 
 // ── Внутренние подкомпоненты ──────────────────────────────────────────────────
 
 function SelectRow({ label, hint, value, name, options, onChange }) {
     return (
-        <div style={{ marginBottom: 18 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 7 }}>
-                <span style={{ fontFamily: T.mono, fontSize: 10, color: T.text, letterSpacing: 1 }}>{label}</span>
-                {hint && <span style={{ fontFamily: T.sans, fontSize: 10, color: T.muted }}>{hint}</span>}
+        <div style={{ marginBottom: 24 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, marginBottom: 10 }}>
+                <span style={{ fontFamily: T.mono, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.text, letterSpacing: 0.8 }}>{label}</span>
+                {hint && <span style={{ fontFamily: T.sans, fontSize: 'clamp(11px, 0.78vw, 13px)', color: T.muted }}>{hint}</span>}
             </div>
             <select
                 value={value}
                 onChange={e => onChange(name, e.target.value)}
                 style={{
-                    width: '100%', padding: '8px 34px 8px 12px', borderRadius: 5,
+                    width: '100%', padding: '13px 44px 13px 16px', borderRadius: 10,
                     border: `1px solid ${T.border}`,
-                    background: 'rgba(0,0,0,0.5)',
-                    color: T.text, fontFamily: T.mono, fontSize: 11, outline: 'none', cursor: 'pointer',
-                    transition: 'border-color 0.15s',
+                    background: 'rgba(0,0,0,0.45)',
+                    color: T.text, fontFamily: T.mono, fontSize: 'clamp(12.5px, 0.88vw, 14.5px)',
+                    outline: 'none', cursor: 'pointer', transition: 'border-color 0.15s',
                 }}
                 onFocus={e  => e.target.style.borderColor = T.borderHi}
                 onBlur={e   => e.target.style.borderColor = T.border}
@@ -39,10 +39,10 @@ function SelectRow({ label, hint, value, name, options, onChange }) {
 
 function SliderRow({ label, value, name, min, max, step = 1, fmt = v => v, onChange }) {
     return (
-        <div style={{ marginBottom: 18 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-                <span style={{ fontFamily: T.mono, fontSize: 10, color: T.text, letterSpacing: 1 }}>{label}</span>
-                <span style={{ fontFamily: T.mono, fontSize: 10, color: T.accent }}>{fmt(value)}</span>
+        <div style={{ marginBottom: 24 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 14 }}>
+                <span style={{ fontFamily: T.mono, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.text, letterSpacing: 0.8 }}>{label}</span>
+                <span style={{ fontFamily: T.mono, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.accent, fontWeight: 600 }}>{fmt(value)}</span>
             </div>
             <input type="range" min={min} max={max} step={step} value={value}
                 onChange={e => onChange(name, Number(e.target.value))}
@@ -53,24 +53,28 @@ function SliderRow({ label, value, name, min, max, step = 1, fmt = v => v, onCha
 
 function ToggleRow({ label, hint, value, name, onChange }) {
     return (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginBottom: 22 }}>
             <div>
-                <div style={{ fontFamily: T.mono, fontSize: 10, color: T.text, letterSpacing: 1, marginBottom: 3 }}>{label}</div>
-                {hint && <div style={{ fontFamily: T.sans, fontSize: 11, color: T.muted }}>{hint}</div>}
+                <div style={{ fontFamily: T.mono, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.text, letterSpacing: 0.8, marginBottom: 4 }}>{label}</div>
+                {hint && <div style={{ fontFamily: T.sans, fontSize: 'clamp(11.5px, 0.8vw, 13.5px)', color: T.muted }}>{hint}</div>}
             </div>
             <div
+                data-nav
+                role="button"
+                title="Переключить (A на геймпаде)"
                 onClick={() => onChange(name, !value)}
                 style={{
-                    width: 40, height: 22, borderRadius: 11, cursor: 'pointer', position: 'relative', flexShrink: 0,
-                    background: value ? T.accent : 'rgba(255,255,255,0.08)',
-                    border: `1px solid ${value ? T.accent + '80' : T.border}`,
+                    width: 48, height: 28, borderRadius: 14, cursor: 'pointer', position: 'relative', flexShrink: 0,
+                    background: value ? T.accent : 'rgba(255,255,255,0.10)',
+                    border: `1px solid ${value ? T.accent + 'aa' : T.border}`,
                     transition: 'background 0.2s',
+                    boxShadow: value ? `0 0 18px ${T.accent}44` : 'none',
                 }}
             >
                 <div style={{
-                    position: 'absolute', top: 2, left: value ? 19 : 2,
-                    width: 16, height: 16, borderRadius: '50%',
-                    background: value ? '#000' : T.muted,
+                    position: 'absolute', top: 3, left: value ? 23 : 3,
+                    width: 20, height: 20, borderRadius: '50%',
+                    background: value ? '#04140a' : 'rgba(255,255,255,0.6)',
                     transition: 'left 0.2s',
                 }} />
             </div>
@@ -80,10 +84,10 @@ function ToggleRow({ label, hint, value, name, onChange }) {
 
 function TextRow({ label, hint, value, name, onChange, maxLength }) {
     return (
-        <div style={{ marginBottom: 18 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 7 }}>
-                <span style={{ fontFamily: T.mono, fontSize: 10, color: T.text, letterSpacing: 1 }}>{label}</span>
-                {hint && <span style={{ fontFamily: T.sans, fontSize: 10, color: T.muted }}>{hint}</span>}
+        <div style={{ marginBottom: 24 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, marginBottom: 10 }}>
+                <span style={{ fontFamily: T.mono, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.text, letterSpacing: 0.8 }}>{label}</span>
+                {hint && <span style={{ fontFamily: T.sans, fontSize: 'clamp(11px, 0.78vw, 13px)', color: T.muted }}>{hint}</span>}
             </div>
             <input
                 type="text"
@@ -91,10 +95,10 @@ function TextRow({ label, hint, value, name, onChange, maxLength }) {
                 maxLength={maxLength || 20}
                 onChange={e => onChange(name, e.target.value)}
                 style={{
-                    width: '100%', padding: '8px 12px', borderRadius: 5,
+                    width: '100%', padding: '13px 16px', borderRadius: 10,
                     border: `1px solid ${T.border}`,
-                    background: 'rgba(0,0,0,0.5)',
-                    color: T.text, fontFamily: T.mono, fontSize: 11, outline: 'none',
+                    background: 'rgba(0,0,0,0.45)',
+                    color: T.text, fontFamily: T.mono, fontSize: 'clamp(12.5px, 0.88vw, 14.5px)', outline: 'none',
                     transition: 'border-color 0.15s',
                 }}
                 onFocus={e  => e.target.style.borderColor = T.accent}
@@ -124,14 +128,14 @@ function PidSection({ settings, onChange }) {
     return (
         <>
             {pidFields.map(({ key, label, min, max, step }) => (
-                <div key={key} style={{ marginBottom: 14 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 7 }}>
-                        <span style={{ fontFamily: T.mono, fontSize: 10, color: T.text, letterSpacing: 1 }}>{label}</span>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                            <span style={{ fontFamily: T.mono, fontSize: 9, color: T.muted }}>
+                <div key={key} style={{ marginBottom: 20 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+                        <span style={{ fontFamily: T.mono, fontSize: 'clamp(11.5px, 0.82vw, 13.5px)', color: T.text, letterSpacing: 0.8 }}>{label}</span>
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                            <span style={{ fontFamily: T.mono, fontSize: 'clamp(10.5px, 0.72vw, 12px)', color: T.muted }}>
                                 def: {defaults[key].toFixed(key === 'pI' ? 3 : 2)}
                             </span>
-                            <span style={{ fontFamily: T.mono, fontSize: 10, color: T.blue }}>
+                            <span style={{ fontFamily: T.mono, fontSize: 'clamp(11.5px, 0.82vw, 13.5px)', color: T.blue, fontWeight: 600 }}>
                                 {(current[key] || defaults[key]).toFixed(key === 'pI' ? 3 : 2)}
                             </span>
                         </div>
@@ -148,12 +152,12 @@ function PidSection({ settings, onChange }) {
             <button
                 onClick={() => onChange('pid', null)}
                 style={{
-                    marginBottom: 4, padding: '6px 14px', borderRadius: 4,
-                    border: `1px solid ${T.border}`, background: 'transparent',
-                    color: T.muted, fontFamily: T.mono, fontSize: 10, letterSpacing: 1,
+                    marginBottom: 4, padding: '11px 20px', borderRadius: 10,
+                    border: `1px solid ${T.border}`, background: 'rgba(255,255,255,0.04)',
+                    color: T.muted, fontFamily: T.mono, fontSize: 'clamp(11.5px, 0.82vw, 13.5px)', letterSpacing: 1,
                     cursor: 'pointer', transition: 'all 0.15s',
                 }}
-                onMouseEnter={e => { e.currentTarget.style.borderColor = T.amber + '55'; e.currentTarget.style.color = T.amber; }}
+                onMouseEnter={e => { e.currentTarget.style.borderColor = T.amber + '66'; e.currentTarget.style.color = T.amber; }}
                 onMouseLeave={e => { e.currentTarget.style.borderColor = T.border; e.currentTarget.style.color = T.muted; }}
             >СБРОСИТЬ К ДЕФОЛТУ</button>
         </>
@@ -172,9 +176,9 @@ export function SettingsModal({ settings, onChange, onClose }) {
     }));
 
     return (
-        <Modal onClose={onClose} maxWidth={480}>
+        <Modal onClose={onClose} maxWidth={760}>
             <ModalHeader title="Настройки" subtitle="Конфигурация" onClose={onClose} />
-            <div style={{ padding: '22px 28px' }}>
+            <div style={{ padding: 'clamp(20px, 2.6vh, 32px) clamp(22px, 2.4vw, 40px)' }}>
 
                 <SectionLabel>Профиль игрока</SectionLabel>
                 <TextRow label="ИМЯ ПИЛОТА (НИКНЕЙМ)" name="playerName" value={settings.playerName} onChange={onChange} maxLength={16} hint="Будет видно в рекордах" />
@@ -194,6 +198,10 @@ export function SettingsModal({ settings, onChange, onClose }) {
                     options={Object.entries(FLIGHT_MODE_LABELS)}
                 />
                 <ToggleRow label="ИНВЕРТ ТАНГАЖА" hint="Инвертировать ось Pitch" name="invertPitch" value={invertPitch} onChange={onChange} />
+                <SelectRow label="СНАРЯД" hint="[V] в игре, [N] — взвести/сбросить" name="payload" value={settings.payload || 'bomb'}
+                    onChange={onChange}
+                    options={Object.entries(PAYLOAD_LABELS)}
+                />
 
                 <Divider />
                 <SectionLabel color={T.amber}>Класс дрона</SectionLabel>
@@ -203,26 +211,30 @@ export function SettingsModal({ settings, onChange, onClose }) {
                     return (
                         <div
                             key={dc.id}
+                            data-nav
+                            role="button"
+                            title="Выбрать (A на геймпаде)"
                             onClick={() => { onChange('droneClass', dc.id); onChange('pid', null); }}
                             style={{
-                                marginBottom: 8, padding: '10px 14px', borderRadius: 5, cursor: 'pointer',
-                                border: `1px solid ${active ? dc.color + '66' : T.border}`,
-                                background: active ? dc.color + '0e' : T.surface,
+                                marginBottom: 10, padding: 'clamp(12px, 1.6vh, 18px) clamp(14px, 1.3vw, 22px)',
+                                borderRadius: 12, cursor: 'pointer',
+                                border: `1px solid ${active ? dc.color + '77' : T.border}`,
+                                background: active ? dc.color + '12' : T.surface,
                                 transition: 'all 0.15s',
                             }}
                         >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 3 }}>
-                                <span style={{ fontFamily: T.mono, fontSize: 11, color: active ? dc.color : T.text }}>{dc.name}</span>
-                                <span style={{ fontFamily: T.mono, fontSize: 9, color: T.muted }}>{dc.size.split('—')[0].trim()}</span>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 5 }}>
+                                <span style={{ fontFamily: T.mono, fontSize: 'clamp(13px, 0.9vw, 15px)', fontWeight: 600, color: active ? dc.color : T.text }}>{dc.name}</span>
+                                <span style={{ fontFamily: T.mono, fontSize: 'clamp(11px, 0.75vw, 12.5px)', color: T.muted }}>{dc.size.split('—')[0].trim()}</span>
                             </div>
-                            <div style={{ fontFamily: T.sans, fontSize: 11, color: T.muted }}>{dc.size.split('—').slice(1).join('—').trim()}</div>
+                            <div style={{ fontFamily: T.sans, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.muted }}>{dc.size.split('—').slice(1).join('—').trim()}</div>
                         </div>
                     );
                 })}
 
                 <Divider />
                 <SectionLabel color={T.blue}>PID-регуляторы</SectionLabel>
-                <div style={{ fontFamily: T.sans, fontSize: 11, color: T.muted, marginBottom: 14, lineHeight: 1.5 }}>
+                <div style={{ fontFamily: T.sans, fontSize: 'clamp(12px, 0.85vw, 14px)', color: T.muted, marginBottom: 18, lineHeight: 1.6 }}>
                     Настройка как в Betaflight. По умолчанию — значения выбранного класса.
                 </div>
                 <PidSection settings={settings} onChange={onChange} />
@@ -260,14 +272,15 @@ export function SettingsModal({ settings, onChange, onClose }) {
                 <button
                     onClick={onClose}
                     style={{
-                        width: '100%', marginTop: 4, padding: '10px 0', borderRadius: 5, border: 'none',
-                        background: T.accent, color: '#000',
-                        fontFamily: T.mono, fontSize: 11, fontWeight: 700,
-                        cursor: 'pointer', letterSpacing: 2,
-                        transition: 'opacity 0.15s',
+                        width: '100%', marginTop: 8, padding: '17px 0', borderRadius: 12, border: 'none',
+                        background: `linear-gradient(135deg, ${T.accent}, #00b356)`, color: '#04140a',
+                        fontFamily: T.mono, fontSize: 'clamp(13px, 0.95vw, 16px)', fontWeight: 700,
+                        cursor: 'pointer', letterSpacing: 3,
+                        transition: 'opacity 0.15s, transform 0.15s',
+                        boxShadow: '0 12px 34px rgba(0,230,100,0.28)',
                     }}
-                    onMouseEnter={e => e.target.style.opacity = '0.85'}
-                    onMouseLeave={e => e.target.style.opacity = '1'}
+                    onMouseEnter={e => { e.target.style.opacity = '0.9'; e.target.style.transform = 'translateY(-1px)'; }}
+                    onMouseLeave={e => { e.target.style.opacity = '1'; e.target.style.transform = 'none'; }}
                 >ПРИМЕНИТЬ</button>
             </div>
         </Modal>

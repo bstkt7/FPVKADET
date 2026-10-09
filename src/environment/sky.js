@@ -3,13 +3,15 @@ import * as THREE from 'three';
 // ── Небо ──────────────────────────────────────────────────────────────────────
 export function createSky(config) {
     const weather = config?.weather || 'clear';
+    const isNight = config?.map === 'city_run';   // «Ночной город»
 
     const skyColors = {
         clear: { zenith: 0x0a4fa8, mid: 0x1a7fd4, horizon: 0x7ec8e3, haze: 0xc9e8f5 },
         rain: { zenith: 0x1a2535, mid: 0x2a3a50, horizon: 0x4a5a6a, haze: 0x6a7a8a },
         snow: { zenith: 0x5a7090, mid: 0x8098b0, horizon: 0xb0c8d8, haze: 0xd8e8f0 },
+        night: { zenith: 0x04060f, mid: 0x0a1226, horizon: 0x1d2b4a, haze: 0x2b3d63 },
     };
-    const c = skyColors[weather] || skyColors.clear;
+    const c = isNight ? skyColors.night : (skyColors[weather] || skyColors.clear);
 
     const skyMat = new THREE.ShaderMaterial({
         fog: false, // Небо не должно затуманиваться
@@ -20,7 +22,8 @@ export function createSky(config) {
             uHaze: { value: new THREE.Color(c.haze) },
             uSunDir: { value: new THREE.Vector3(0.45, 0.35, -0.82).normalize() },
             uSunColor: { value: new THREE.Color(weather === 'clear' ? 0xffe8b0 : 0x889090) },
-            uWeather: { value: weather === 'rain' ? 1.0 : weather === 'snow' ? 2.0 : 0.0 },
+            uWeather: { value: isNight ? 0.0 : weather === 'rain' ? 1.0 : weather === 'snow' ? 2.0 : 0.0 },
+            uNight: { value: isNight ? 1.0 : 0.0 },
         },
         vertexShader: `
             varying vec3 vDir;
@@ -33,6 +36,7 @@ export function createSky(config) {
         fragmentShader: `
             uniform vec3 uZenith, uMid, uHorizon, uHaze, uSunDir, uSunColor;
             uniform float uWeather;
+            uniform float uNight;
             varying vec3 vDir;
 
             float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); }
@@ -60,8 +64,8 @@ export function createSky(config) {
                 // Значит на самом крае горизонта и под землей цвет неба = 100% uHaze (цвет тумана).
                 sky = mix(sky, uHaze,    smoothstep(0.1, 0.0, dir.y)); 
 
-                // Отрисовка солнца
-                if (uWeather < 0.5) {
+                // Отрисовка солнца (ночью вместо него — луна-полумесяц не нужна, звёзды)
+                if (uWeather < 0.5 && uNight < 0.5) {
                     float sun    = dot(dir, uSunDir);
                     float disc   = smoothstep(0.9996, 0.9999, sun);
                     float corona = pow(max(0.0, sun), 128.0) * 0.6;
@@ -81,7 +85,21 @@ export function createSky(config) {
                                     : vec3(0.82, 0.86, 0.90);
                     float cloudMask = smoothstep(density, density + 0.18, clouds);
                     cloudMask *= smoothstep(0.0, 0.12, dir.y);
+                    if (uNight > 0.5) {
+                        // Ночью — редкие подсвеченные снизу облака
+                        cloudColor = vec3(0.22, 0.26, 0.36);
+                        cloudMask *= 0.5;
+                    }
                     sky = mix(sky, cloudColor, cloudMask * 0.85);
+                }
+
+                // ── Звёзды (только для ночной карты) ──
+                if (uNight > 0.5 && dir.y > 0.02) {
+                    vec2 sp = floor(dir.xz / (dir.y + 0.25) * 34.0);
+                    float star = hash(sp);
+                    float bright = step(0.9955, star);
+                    float twinkle = 0.55 + 0.45 * hash(sp + 7.3);
+                    sky += vec3(0.85, 0.92, 1.0) * bright * twinkle * smoothstep(0.02, 0.3, dir.y);
                 }
 
                 gl_FragColor = vec4(sky, 1.0);
@@ -100,17 +118,26 @@ export function createSky(config) {
 export function createSunAndLighting(sc, config) {
     const isRain = config?.weather === 'rain';
     const isSnow = config?.weather === 'snow';
+    const isNight = config?.map === 'city_run';   // «Ночной город»
 
-    // Окружающий свет
-    sc.add(new THREE.AmbientLight(isRain ? 0x4a5a6a : isSnow ? 0x90a0b0 : 0x87ceeb, isRain ? 0.3 : 0.6));
+    // Окружающий свет (ночью — холодный и приглушённый)
+    sc.add(new THREE.AmbientLight(
+        isNight ? 0x3a4a72 : isRain ? 0x4a5a6a : isSnow ? 0x90a0b0 : 0x87ceeb,
+        isNight ? 0.75 : isRain ? 0.3 : 0.6
+    ));
 
-    // Солнце
-    const sun = new THREE.DirectionalLight(0xfff5e0, isRain ? 0.4 : isSnow ? 0.8 : 1.2);
-    sun.position.set(60, 120, -80);
+    // Солнце днём, «луна» ночью
+    const sun = new THREE.DirectionalLight(
+        isNight ? 0xa8c0ff : 0xfff5e0,
+        isNight ? 0.7 : isRain ? 0.4 : isSnow ? 0.8 : 1.2
+    );
+    sun.position.set(isNight ? -50 : 60, 120, isNight ? 70 : -80);
     sc.add(sun);
 
-    // Добавляем дымку (туман) для скрытия горизонта. Цвета строго из массива skyColors.haze!
-    const fogColor = isRain ? 0x6a7a8a : isSnow ? 0xd8e8f0 : 0xc9e8f5;
-    sc.fog = new THREE.Fog(fogColor, 300, 1100); // Увеличил дальность в 5 раз (до 1.6км!)
+    // Дымка: ночью плотнее — город выглядит глубже и не видно края плоскости
+    const fogColor = isNight ? 0x0a1020 : isRain ? 0x6a7a8a : isSnow ? 0xd8e8f0 : 0xc9e8f5;
+    sc.fog = isNight
+        ? new THREE.Fog(fogColor, 70, 520)
+        : new THREE.Fog(fogColor, 300, 1100); // Увеличил дальность в 5 раз (до 1.6км!)
     sc.background = new THREE.Color(fogColor); // Подстраховка для краёв сцены
 }

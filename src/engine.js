@@ -12,15 +12,17 @@ import { gamepadState, setControllerType, destroyGamepadVisualizer } from './gam
 import {
     createSky, createSunAndLighting, createGround,
     buildTrack, createWeatherParticles, updateWeatherParticles,
-    createUHangar, updatePeople
+    updatePeople, resetEnvironmentCaches
 } from './environment/index.js';
 import { tryAudioInit, updateAudio, playCheckpoint, playCrash, playExplosion, playLand, disposeAudio } from './audio.js';
 import { drawHUDStatic, drawHUDDynamic } from './hud.js';
 import { DronePhysics, DRONE_CLASSES } from './physics.js';
 import { BombManager } from './BombManager.js';
+import { TargetManager } from './TargetManager.js';
+import { getTargetLayout } from './config/targets.js';
 import { RaceManager } from './RaceManager.js';
-import { TutorialManager } from './TutorialManager.js';
-import { GRAVITY, GRAVITY_SNOW, BOMB_GRAVITY, GROUND_Y, SPAWN_POS, FPV_CAM_OFFSET, FPV_CAM_TILT_DEG, THIRD_PERSON_OFFSET } from './config/constants.js';
+import { runDevChecks } from './devChecks.js';
+import { SPAWN_POS, FPV_CAM_OFFSET, FPV_CAM_TILT_DEG, THIRD_PERSON_OFFSET } from './config/constants.js';
 
 let scene;
 let camera;
@@ -57,6 +59,7 @@ const _yawEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const thirdPersonOffset = new THREE.Vector3(THIRD_PERSON_OFFSET.x, THIRD_PERSON_OFFSET.y, THIRD_PERSON_OFFSET.z);
 
 let lastTime = performance.now();
+let animFrameId = null;
 let hudFrame = 0;
 let weatherParticles = null;
 
@@ -95,8 +98,30 @@ const propellers = [];
 const colliders = [];
 const gateObjects = [];
 let bombManager = null;
+let targetManager = null;
+
+// ── Цели: урон от взрыва снаряда ──────────────────────────────────────────────
+const BLAST_RADIUS = 8;      // м — радиус поражения
+const BLAST_DAMAGE = 150;    // урон в центре (машина 60 hp, грузовик 120, контейнер 220)
+let _blastWarned = false;
+
+function handleExplosion() {
+    if (!targetManager || !bombManager) return;
+    // ВАЖНО: BombManager.js мне не был виден, точку взрыва беру из полей, которые видно из engine.js
+    // (hasImpact/impactPoint) и из самых вероятных запасных. Если у тебя позиция снаряда
+    // называется иначе — поправь эту строку.
+    const p = (bombManager.hasImpact && bombManager.impactPoint)
+        || bombManager.bomb?.mesh?.position
+        || bombManager.bomb?.position
+        || null;
+    if (!p) {
+        if (!_blastWarned) { console.warn('[targets] взрыв есть, а точки взрыва нет — см. handleExplosion()'); _blastWarned = true; }
+        return;
+    }
+    targetManager.explodeAt(p, BLAST_RADIUS, BLAST_DAMAGE);
+}
+const onExplosion = (...args) => { playExplosion(...args); handleExplosion(); };
 let raceManager = new RaceManager();
-let tutorialManager = null;
 
 function applyCameraMode(nextMode) {
     if (!camera || !cameraTarget || !scene) return;
@@ -114,6 +139,9 @@ function applyCameraMode(nextMode) {
     } else {
         scene.attach(camera);
     }
+
+    // Прицел сброса показываем только в виде «камера вниз»
+    if (bombManager) bombManager.setCameraMode(cameraMode);
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -255,11 +283,16 @@ function updatePropellers(throttle, delta, isCrashed) {
 
 // ── Главный цикл ──────────────────────────────────────────────────────────────
 function getSensitivityScale() {
-    return engineConfig.flightMode === 'light' ? 1.3 : engineConfig.flightMode === 'heavy' ? 0.5 : 1.0;
+    const base = engineConfig.flightMode === 'light' ? 1.3 : engineConfig.flightMode === 'heavy' ? 0.5 : 1.0;
+    // Ползунок «Чувствительность» (1..10, по умолчанию 5) даёт ±40 %
+    const s = typeof engineConfig.sensitivity === 'number' ? engineConfig.sensitivity : 5;
+    const k = 0.6 + (Math.min(10, Math.max(1, s)) - 1) / 9 * 0.8;
+    return base * k;
 }
 
 function animate() {
-    requestAnimationFrame(animate);
+    animFrameId = requestAnimationFrame(animate);
+    if (!scene || !renderer || !camera || !droneState) return;   // страховка после dispose()
     hudFrame++;
     const now = performance.now(), delta = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
@@ -290,10 +323,12 @@ function animate() {
 
     if (pressedKeys.has('KeyA')) yawInput -= sens;
     if (pressedKeys.has('KeyD')) yawInput += sens;
-    if (pressedKeys.has('ArrowUp')) pitchInput -= sens;
-    if (pressedKeys.has('ArrowDown')) pitchInput += sens;
-    if (pressedKeys.has('ArrowLeft')) rollInput -= sens;
-    if (pressedKeys.has('ArrowRight')) rollInput += sens;
+    // Клавиатура должна означать то же, что и стик геймпада: ↑ — нос вниз (вперёд),
+    // → — крен вправо. Знаки зависят от режима ровно так же, как для стика выше.
+    if (pressedKeys.has('ArrowUp')) pitchInput += (engineConfig.droneMode === 'acro' ? -sens : sens);
+    if (pressedKeys.has('ArrowDown')) pitchInput -= (engineConfig.droneMode === 'acro' ? -sens : sens);
+    if (pressedKeys.has('ArrowLeft')) rollInput -= (engineConfig.droneMode === 'acro' ? sens : -sens);
+    if (pressedKeys.has('ArrowRight')) rollInput += (engineConfig.droneMode === 'acro' ? sens : -sens);
 
     const tStep = engineConfig.flightMode === 'heavy' ? 0.0015 : engineConfig.flightMode === 'light' ? 0.0035 : 0.0025;
     if (!gamepadState.connected) {
@@ -337,8 +372,8 @@ function animate() {
     updateAudio(throttle, Math.abs(pitchInput) + Math.abs(rollInput) + Math.abs(yawInput), droneState.health < 40);
     updatePeople(delta);
     raceManager.update(delta, droneState, playCheckpoint, engineConfig);
-    if (bombManager) bombManager.update(delta, colliders, playCrash, playExplosion);
-    if (tutorialManager) tutorialManager.update(delta, raceManager);
+    if (bombManager) bombManager.update(delta, colliders, playCrash, onExplosion);
+    if (targetManager) targetManager.update(delta);
 
     if (gamepadState.justPressedSquare && bombManager) {
         if (!bombManager.bomb.attached && !bombManager.bomb.dropped) {
@@ -347,6 +382,12 @@ function animate() {
             bombManager.dropBomb();
             bottomLightOverlayTimer = 2.0;
         }
+    }
+
+    // Смена типа снаряда кнопкой Y (крестовина/A/B заняты навигацией по меню)
+    if (gamepadState.uiAction && bombManager) {
+        gamepadState.uiAction = false;
+        bombManager.cycleMode();
     }
 
     const profile = getQualityProfile();
@@ -386,8 +427,29 @@ function animate() {
         renderer.render(scene, camera);
     }
 
+    // ── Самопроверка сцены в консоли (только в dev-сборке, один раз) ──
+    if (hudFrame === 90 && import.meta.env?.DEV) {
+        runDevChecks({
+            scene, colliders, gateObjects, raceManager, renderer,
+            droneReady: !!droneGroup && droneGroup.children.length > 0,
+        });
+    }
+
     // ── HUD (реже на low quality — экономия CPU) ──
     if (hudFrame % profile.hudInterval !== 0) return;
+
+    // Точку падения снаряда проецируем на экран: HUD рисует по ней маркер
+    let bombImpactScreen = null;
+    if (bombManager?.hasImpact && cameraMode === 'gov' && hudCanvas) {
+        _tmpVec.copy(bombManager.impactPoint).project(camera);
+        if (_tmpVec.z < 1) {
+            bombImpactScreen = {
+                x: (_tmpVec.x * 0.5 + 0.5) * hudCanvas.width,
+                y: (-_tmpVec.y * 0.5 + 0.5) * hudCanvas.height,
+            };
+        }
+    }
+
     drawHUDDynamic(hudCanvas, hudCtx, hudFrame, engineConfig, {
         cameraMode,
         velocity: droneState.velocity,
@@ -404,12 +466,15 @@ function animate() {
         bombAttached: bombManager?.bomb?.attached,
         bombDropped: bombManager?.bomb?.dropped,
         bombFlash: bombManager?.bomb?.flashAge ?? 0,
+        bombMode: bombManager?.mode,
+        bombArmed: bombManager?.bomb?.armed,
+        bombFuse: bombManager?.fuseState,
+        bombImpact: (bombManager?.hasImpact && cameraMode === 'gov') ? bombManager.impactPoint : null,
+        bombImpactScreen,
+        bombEvent: (bombManager?.eventAge > 0) ? bombManager.eventText : '',
+        bombEventTone: bombManager?.eventTone,
         fps: fpsDisplay,
     }, gateObjects, raceManager.nextGateIdx);
-
-    if (tutorialManager) {
-        tutorialManager.draw(hudCtx, hudCanvas.width, hudCanvas.height);
-    }
 
     // ── OSD "Нижняя подсветка вкл" ──
     if (bottomLightOverlayTimer > 0) {
@@ -519,7 +584,11 @@ export function initEngine({ threeCanvas, hudCanvas: hudCanvasElement, hudStatic
         chromatic: config?.chromatic ?? true,
         glitch: config?.glitch ?? true,
         cameraMode: config?.cameraMode ?? 'fpv',
+        payload: config?.payload ?? 'bomb',       // 'bomb' | 'contact' | 'none'
         quality: initQuality,
+        // Настройки, которые реально влияют на управление
+        sensitivity: config?.sensitivity ?? 5,
+        groundFriction: config?.groundFriction ?? 5,
     };
 
     if (getQualityProfile().disableFx) {
@@ -543,15 +612,27 @@ export function initEngine({ threeCanvas, hudCanvas: hudCanvasElement, hudStatic
     createGround(scene, engineConfig);
     buildTrack(scene, colliders, gateObjects);
     raceManager.setGates(gateObjects);
+    raceManager.resetTimer();   // чистая гонка на новой карте (сбрасываем и кольца-защёлки)
 
     bombManager = new BombManager(scene, droneState);
+    bombManager.setMode(engineConfig.payload || 'bomb');
+    // В режиме 'contact' снаряд висит на дроне всегда — взводим сразу
+    if (bombManager.mode === 'contact') bombManager.armBomb();
+
+    // Цели: раскладка по имени карты, координаты — от точки старта
+    targetManager = new TargetManager(scene, colliders);
+    targetManager.loadLayout(getTargetLayout(engineConfig.map), { x: SPAWN_POS.x, z: SPAWN_POS.z });
     weatherParticles = createWeatherParticles(scene, scene.userData.weather, engineConfig.quality);
 
     scene.add(cameraTarget);
     applyCameraMode(engineConfig.cameraMode);
 
     const onKeyDown = (e) => {
+        // Не перехватываем клавиши, когда игрок печатает в поле настроек
+        const tgt = e.target;
+        if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'SELECT' || tgt.tagName === 'TEXTAREA')) return;
         pressedKeys.add(e.code);
+        if (e.repeat) return;   // автоповтор не должен крутить режимы/бомбу
         if (e.code === 'Tab') {
             e.preventDefault();
             applyCameraMode(cameraMode === 'fpv' ? 'gov' : 'fpv');
@@ -570,11 +651,18 @@ export function initEngine({ threeCanvas, hudCanvas: hudCanvasElement, hudStatic
                 bottomLightOverlayTimer = 2.0;
             }
         }
+        if (e.code === 'KeyV' && bombManager) {
+            // Смена типа снаряда: сброс → контактный взрыватель → без снаряда
+            bombManager.cycleMode();
+        }
+        if (e.code === 'KeyT' && targetManager) targetManager.reset();   // расставить цели заново
         if (e.code === 'KeyR' && (droneState.health <= 0 || droneState.turtleMode)) {
             if (gateObjects.length > 0) {
                 const prevIdx = raceManager.nextGateIdx === 0 ? gateObjects.length - 1 : raceManager.nextGateIdx - 1;
                 const g = gateObjects[prevIdx];
-                droneState.resetAt(g.position, new THREE.Euler(0, g.group.rotation.y, 0));
+                // Кольцо смотрит по направлению трассы; нос дрона — противоположно
+                // мировой оси Z, поэтому доворачиваем на π, чтобы лететь вперёд.
+                droneState.resetAt(g.position, new THREE.Euler(0, g.group.rotation.y + Math.PI, 0));
             } else {
                 droneState.resetAt(new THREE.Vector3(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z));
             }
@@ -582,6 +670,8 @@ export function initEngine({ threeCanvas, hudCanvas: hudCanvasElement, hudStatic
         }
     };
     const onKeyUp = (e) => pressedKeys.delete(e.code);
+    // Alt+Tab с зажатой клавишей оставлял её «нажатой» навсегда
+    const onBlur = () => pressedKeys.clear();
 
     const onResize = () => {
         camera.aspect = window.innerWidth / window.innerHeight;
@@ -600,20 +690,18 @@ export function initEngine({ threeCanvas, hudCanvas: hudCanvasElement, hudStatic
         if (hudStaticCanvas) {
             hudStaticCanvas.width = window.innerWidth;
             hudStaticCanvas.height = window.innerHeight;
+            // Смена размеров очищает canvas — статический слой надо перерисовать
+            const clsLabel = DRONE_CLASSES[engineConfig.droneClass]?.label || 'Drone';
+            drawHUDStatic(hudStaticCanvas, hudStaticCtx, engineConfig, clsLabel);
         }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('resize', onResize);
 
     infoElement = infoEl || null;
-
-    if (engineConfig.map === 'tutorial') {
-        tutorialManager = new TutorialManager(scene, droneState, hudCanvas);
-    } else {
-        tutorialManager = null;
-    }
 
     setControllerType(engineConfig.controllerType);
     loadDroneModel(scene);
@@ -640,26 +728,67 @@ export function initEngine({ threeCanvas, hudCanvas: hudCanvasElement, hudStatic
     window.addEventListener('gamepadconnected', tryAudioInit, { once: true });
 
     lastTime = performance.now();
+    hudFrame = 0;
+    throttleState = 0.5;          // новый запуск (в т.ч. после смены карты) — с чистого газа
     animate();
 
     return function dispose() {
+        // Главное: останавливаем цикл кадров, иначе он живёт после выхода и
+        // каждый кадр падает на обнулённых renderer/scene
+        if (animFrameId) { cancelAnimationFrame(animFrameId); animFrameId = null; }
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onBlur);
         window.removeEventListener('resize', onResize);
+        document.removeEventListener('keydown', tryAudioInit);
+        document.removeEventListener('pointerdown', tryAudioInit);
+        window.removeEventListener('gamepadconnected', tryAudioInit);
         destroyGamepadVisualizer();
         disposeAudio();
+        if (bombManager) { bombManager.dispose(); bombManager = null; }
+        if (targetManager) { targetManager.dispose(); targetManager = null; }
         if (droneState && droneState.dispose) droneState.dispose();
         if (composer) {
             // Очищаем композер
             composer.passes.forEach(p => p.dispose && p.dispose());
             composer = null;
         }
+        // Освобождаем геометрии/материалы/текстуры сцены (окружение, кольца, дрон)
+        if (scene) {
+            scene.traverse(o => {
+                if (o.geometry) o.geometry.dispose();
+                const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+                for (const m of mats) {
+                    if (m.map) m.map.dispose();
+                    m.dispose();
+                }
+            });
+        }
+        // Кольца/деревья/здания используют общие кэшированные ресурсы —
+        // после удаления сцены их нужно пересоздать при следующем запуске
+        resetEnvironmentCaches();
+        colliders.length = 0;
+        gateObjects.length = 0;
+        // Винты и объекты мира: иначе после смены карты/погоды массив растёт,
+        // каждый кадр крутит меши из удалённой сцены и через .parent держит
+        // ссылку на весь старый граф (сцена не собирается сборщиком мусора)
+        propellers.length = 0;
+        droneGroup = null;
+        bombManager = null;
+        weatherParticles = null;
+        // «Якорь» камеры живёт в модуле — отвязываем его от старой сцены
+        if (cameraTarget && cameraTarget.parent) cameraTarget.parent.remove(cameraTarget);
         if (renderer) {
             renderer.dispose();
+            // WebGL-контекст освобождаем явно: canvas теперь новый на каждый запуск
+            if (typeof renderer.forceContextLoss === 'function') {
+                try { renderer.forceContextLoss(); } catch (e) { /* не критично */ }
+            }
             renderer = null;
         }
         scene = null;
         camera = null;
+        droneState = null;
     };
 }
 export function updateEngineConfig(newConfig) {
@@ -690,6 +819,11 @@ export function updateEngineConfig(newConfig) {
 
         if (typeof newConfig?.controllerType === 'string') {
             setControllerType(newConfig.controllerType);
+        }
+
+        // Тип снаряда можно сменить и из настроек, не перезапуская полёт
+        if (typeof newConfig?.payload === 'string' && bombManager && newConfig.payload !== bombManager.mode) {
+            bombManager.setMode(newConfig.payload);
         }
 
         if (typeof newConfig?.cameraMode === 'string' && newConfig.cameraMode !== cameraMode) {

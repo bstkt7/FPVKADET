@@ -4,14 +4,14 @@ import T from '../styles/tokens.js';
 export function StatusDot({ label, value, color }) {
     return (
         <div style={{ flex: 1, textAlign: 'center' }}>
-            <div style={{ fontFamily: T.mono, fontSize: 8, color: T.muted, letterSpacing: 1.5, marginBottom: 4 }}>{label}</div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
+            <div style={{ fontFamily: T.mono, fontSize: 'clamp(9.5px, 0.68vw, 12px)', color: T.muted, letterSpacing: 1.8, marginBottom: 6 }}>{label}</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                 <span style={{
-                    width: 5, height: 5, borderRadius: '50%', background: color,
-                    boxShadow: `0 0 6px ${color}`,
+                    width: 7, height: 7, borderRadius: '50%', background: color,
+                    boxShadow: `0 0 10px ${color}`,
                     animation: 'pulse-dot 2s ease-in-out infinite',
                 }} />
-                <span style={{ fontFamily: T.mono, fontSize: 10, color }}>{value}</span>
+                <span style={{ fontFamily: T.mono, fontSize: 'clamp(12px, 0.9vw, 15px)', color, fontWeight: 600 }}>{value}</span>
             </div>
         </div>
     );
@@ -27,8 +27,8 @@ export function InGameButtons({ onShowInstr, onShowSettings, onExit }) {
     const handlers = { instr: onShowInstr, settings: onShowSettings, exit: onExit };
     return (
         <div style={{
-            position: 'fixed', top: 14, right: 20,
-            zIndex: 150, display: 'flex', gap: 6, pointerEvents: 'auto',
+            position: 'fixed', top: 18, right: 26,
+            zIndex: 150, display: 'flex', gap: 10, pointerEvents: 'auto',
         }}>
             {buttons.map(btn => (
                 <button
@@ -37,14 +37,15 @@ export function InGameButtons({ onShowInstr, onShowSettings, onExit }) {
                     onMouseEnter={() => setHovered(btn.id)}
                     onMouseLeave={() => setHovered(null)}
                     style={{
-                        padding: '6px 14px', borderRadius: 4,
-                        border: `1px solid ${btn.color}${hovered === btn.id ? '55' : '22'}`,
-                        background: hovered === btn.id ? btn.bg : 'rgba(0,0,0,0.6)',
-                        backdropFilter: 'blur(12px)',
-                        color: btn.color, fontFamily: T.mono, fontSize: 10,
-                        letterSpacing: 1.5, cursor: 'pointer',
+                        padding: '11px 20px', borderRadius: 10,
+                        border: `1px solid ${btn.color}${hovered === btn.id ? '77' : '33'}`,
+                        background: hovered === btn.id ? btn.bg : 'rgba(6,10,16,0.72)',
+                        backdropFilter: 'blur(14px)',
+                        color: btn.color, fontFamily: T.mono, fontSize: 'clamp(11px, 0.8vw, 13.5px)',
+                        letterSpacing: 1.5, fontWeight: 600, cursor: 'pointer',
                         transition: 'all 0.15s',
-                        transform: hovered === btn.id ? 'translateY(-1px)' : 'none',
+                        transform: hovered === btn.id ? 'translateY(-2px)' : 'none',
+                        boxShadow: hovered === btn.id ? `0 10px 26px ${btn.color}22` : '0 6px 18px rgba(0,0,0,0.35)',
                     }}
                 >{btn.label}</button>
             ))}

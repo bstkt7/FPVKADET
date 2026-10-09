@@ -28,7 +28,7 @@ export const DRONE_CLASSES = {
         mass: 0.030,
         thrustNorm: 13.5,
         inertia: 0.65,
-        drag: 2.8,
+        drag: 0.45,
         maxTiltDeg: 55,
         angularDamping: 0.70,
         yawDamping: 0.85,
@@ -48,7 +48,7 @@ export const DRONE_CLASSES = {
         mass: 0.250,
         thrustNorm: 16.5,
         inertia: 0.95,
-        drag: 1.4,
+        drag: 0.22,
         maxTiltDeg: 60,
         angularDamping: 0.80,
         yawDamping: 0.88,
@@ -68,7 +68,7 @@ export const DRONE_CLASSES = {
         mass: 0.600,
         thrustNorm: 15.5,
         inertia: 1.8,
-        drag: 0.85,
+        drag: 0.14,
         maxTiltDeg: 45,
         angularDamping: 0.85,
         yawDamping: 0.90,
@@ -363,8 +363,11 @@ export class DronePhysics {
             if (Math.abs(ny) > 0) {
                 this.velocity.y *= -0.12;
             } else {
-                this.velocity.x *= 0.30;
-                this.velocity.z *= 0.30;
+                // Трение о землю: настройка «Трение» (1..10) — 1 скользко, 10 цепко
+                const gf = Math.min(10, Math.max(1, this.groundFriction ?? 5));
+                const fr = 0.55 - (gf - 1) / 9 * 0.43;
+                this.velocity.x *= fr;
+                this.velocity.z *= fr;
             }
         }
 
@@ -444,7 +447,7 @@ export class DronePhysics {
         // ==== РЕАЛИСТИЧНЫЙ РЕЖИМ ====
         // Увеличиваем лимиты: в Angle — 45 градусов, в Sport — 95 градусов
         const tiltBase = cls.maxTiltDeg || 60;
-        const maxTilt = THREE.MathUtils.degToRad(tiltBase * (isSport ? 1.6 : 0.55)); // Angle: ~33° вместо 45°
+        const maxTilt = THREE.MathUtils.degToRad(Math.min(80, tiltBase * (isSport ? 1.6 : 0.55))); // Angle: ~33° вместо 45°
 
         const { pitchBias, rollBias } = this._propAsymmetry();
 
@@ -590,12 +593,12 @@ export class DronePhysics {
         this._thrustVec.copy(this.upWorld).multiplyScalar(thrustScalar);
 
         const speed = this.velocity.length();
-        const dmgDrag = (100 - this.health) * 0.004;
-        const wetDrag = config.weather === 'rain' ? 0.20 : 0;
+        const dmgDrag = (100 - this.health) * 0.001;
+        const wetDrag = config.weather === 'rain' ? 0.05 : 0;
 
         // В аркаде уменьшаем сопротивление воздуха для быстрого набора скорости
-        const dragMult = this.physicsMode === 'arcade' ? 0.3 : 1.0;
-        const dragMag = (cls.drag + speed * 0.08 + dmgDrag + wetDrag) * dragMult;
+        const dragMult = 1.0; // базовый drag уже реалистичный; в Arcade скорость задают наклон 80° и тяга ×1.3
+        const dragMag = (cls.drag + speed * 0.015 + dmgDrag + wetDrag) * dragMult;
 
         this._accVec.set(0, G, 0)
             .add(this._thrustVec)
@@ -603,7 +606,7 @@ export class DronePhysics {
 
         if (this.position.y < 2.8 && input.throttle > 0.05) {
             const gef = Math.max(0, (2.8 - this.position.y) / 2.8);
-            this._accVec.y += gef * gef * cls.groundEffMult * input.throttle * 18;
+            this._accVec.y += gef * gef * cls.groundEffMult * input.throttle * 2;
         }
 
         this.velocity.addScaledVector(this._accVec, dt);
@@ -642,6 +645,11 @@ export class DronePhysics {
     update(dt, input, config, colliders = [], altHoldTarget = null) {
         const cls = this.classData;
 
+        // Стики не должны выходить за [-1, 1]: множитель чувствительности из engine.js
+        // может дать 1.2–1.5, и целевой наклон уходит за 90° (углы Эйлера YXZ этого не держат).
+        const clamp1 = v => THREE.MathUtils.clamp(v || 0, -1, 1);
+        input = { ...input, pitchInput: clamp1(input.pitchInput), rollInput: clamp1(input.rollInput), yawInput: clamp1(input.yawInput) };
+
         const newClass = config.droneClass || DEFAULT_DRONE_CLASS;
         if (newClass !== this.droneClass) {
             this.droneClass = newClass;
@@ -649,6 +657,7 @@ export class DronePhysics {
 
         if (config.droneMode) this.flightMode = config.droneMode;
         if (config.physicsMode) this.physicsMode = config.physicsMode; // Обновляем режим извне
+        if (typeof config.groundFriction === 'number') this.groundFriction = config.groundFriction;
 
         if (this.isCrashed && !this.turtleMode) {
             this.velocity.y -= 42 * dt;
@@ -702,8 +711,9 @@ export class DronePhysics {
             if (Math.abs(input.pitchInput) < 0.05 && Math.abs(input.rollInput) < 0.05) {
                 // В аркадном режиме дрон тормозит горизонтально очень резко, как машина
                 const damp = this.physicsMode === 'arcade' ? 0.85 : 0.965;
-                this.velocity.x *= damp;
-                this.velocity.z *= damp;
+                const dk = Math.pow(damp, dt * 60);
+                this.velocity.x *= dk;
+                this.velocity.z *= dk;
             }
         }
 
@@ -735,8 +745,9 @@ export class DronePhysics {
                 this.velocity.y = 0;
             }
             const fric = config.weather === 'snow' ? 0.98 : config.weather === 'rain' ? 0.95 : 0.82;
-            this.velocity.x *= fric;
-            this.velocity.z *= fric;
+            const fk = Math.pow(fric, dt * 60);
+            this.velocity.x *= fk;
+            this.velocity.z *= fk;
 
             if (this.flightMode !== 'acro') altHoldTarget = 0.1;
         }

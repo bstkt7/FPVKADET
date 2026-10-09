@@ -34,7 +34,9 @@ export class RaceManager {
         rt.lapTime = null; rt.lapCount = 0; rt.bestLap = null;
         rt.lapHistory = []; rt.sectorStart = 0;
         rt.sectorTimes = []; rt.currentSector = 0;
+        rt.bestSectors = [];          // иначе после сброса висели сектора прошлого заезда
         this.nextGateIdx = 0;
+        for (const g of this.gateObjects) { g.inside = false; g.pop = 0; g.flash = 0; }
     }
 
     _sectorForGate(idx) {
@@ -79,26 +81,39 @@ export class RaceManager {
         for (let i = 0; i < this.gateObjects.length; i++) {
             const g = this.gateObjects[i];
             const mat = this._mat(g);
-            const ptLight = g.group?.userData?.ptLight ?? null;
+            const active = i === this.nextGateIdx;
 
-            if (i === this.nextGateIdx) {
-                // ── Активное кольцо — пульсация ───────────────────────────────
+            // ── «Хлопок» после пролёта (как в детской «Академии») ─────────────
+            if (g.pop > 0) {
+                g.pop = Math.max(0, g.pop - delta * 1.5);
+                g.group.scale.setScalar(1 + 0.28 * Math.sin((1 - g.pop) * Math.PI));
+            } else if (g.group.scale.x !== 1) {
+                g.group.scale.setScalar(1);
+            }
+
+            if (active) {
+                // ── Активное кольцо — яркая пульсация ─────────────────────────
                 const pulse = 0.5 + 0.5 * Math.sin(this.gateGlowTime * 5);
-
-                if (g.glowMat) g.glowMat.opacity = 0.55 + pulse * 0.45;
-                if (g.zoneMat) g.zoneMat.opacity = 0.10 + pulse * 0.15;
-                if (mat?.emissive) {
-                    mat.emissive.setHex(g.baseColor).multiplyScalar(2.5 + pulse * 2.5);
+                if (mat) {
+                    mat.emissive.setHex(g.baseColor);
+                    mat.emissiveIntensity = 1.6 + pulse * 1.1;
                 }
-                if (ptLight) ptLight.intensity = 4.0 + pulse * 4.0;
 
                 // ── Детект пролёта ────────────────────────────────────────────
+                // Зона — вертикальный цилиндр: радиус кольца и допуск по высоте
+                // ~0.85 радиуса (раньше было ±4.5 м, то есть «пролететь мимо»).
                 const gp = g.position, dp = droneState.position;
                 const hDist = Math.sqrt((dp.x - gp.x) ** 2 + (dp.z - gp.z) ** 2);
+                const vTol = (g.innerR ?? 2.2) * 0.85;
+                const inZone = hDist < g.innerR && Math.abs(dp.y - gp.y) < vTol;
 
-                if (hDist < g.innerR && Math.abs(dp.y - gp.y) < 4.5) {
+                // Засчитываем только ВХОД в зону: иначе, например, на трассе из
+                // одного кольца круг закрывался бы каждый кадр (спам рекордов).
+                if (inZone && !g.inside) {
                     const prevIdx = this.nextGateIdx;
                     this.nextGateIdx = (this.nextGateIdx + 1) % this.gateObjects.length;
+                    g.pop = 1;
+                    g.flash = 0.55;
                     if (playCheckpoint) playCheckpoint();
 
                     // Старт гонки на первом кольце
@@ -109,8 +124,9 @@ export class RaceManager {
                         rt.sectorStart = rt.startTime; rt.sectorTimes = []; rt.currentSector = 0;
                     }
 
-                    // Смена сектора
-                    if (this.raceTimer.running) {
+                    // Смена сектора. На финише круга сектор пишет отдельная ветка
+                    // ниже, иначе в истории появлялась «пустая» запись 0 мс.
+                    if (this.raceTimer.running && this.nextGateIdx !== 0) {
                         const rt = this.raceTimer;
                         const newSector = this._sectorForGate(this.nextGateIdx);
                         if (newSector !== rt.currentSector) {
@@ -152,12 +168,21 @@ export class RaceManager {
                     }
                 }
 
-            } else {
-                // ── Неактивное кольцо — слабое постоянное свечение ────────────
-                if (g.glowMat) g.glowMat.opacity = 0.18;
-                if (g.zoneMat) g.zoneMat.opacity = 0.04;
-                if (mat) mat.emissiveIntensity = 1.8;
-                if (ptLight) ptLight.intensity = 1.0;
+                // Запоминаем, что дрон внутри зоны: следующий пролёт — только
+                // после того, как он из неё выйдет
+                g.inside = inZone;
+
+            } else if (mat) {
+                // ── Пройденное кольцо: зелёная вспышка, затем спокойное свечение ──
+                if (g.flash > 0) {
+                    g.flash = Math.max(0, g.flash - delta);
+                    const k = g.flash / 0.55;
+                    mat.emissive.setHex(0x00ff88);
+                    mat.emissiveIntensity = 1.2 + k * 2.4;
+                } else {
+                    mat.emissive.setHex(g.baseColor);
+                    mat.emissiveIntensity = 0.45;
+                }
             }
         }
 

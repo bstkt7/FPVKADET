@@ -408,6 +408,162 @@ export function drawHUDStatic(canvas, ctx, engineConfig, droneClassLabel) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// СНАРЯД: прицел сброса, индикатор и сообщения
+// ═════════════════════════════════════════════════════════════════════════════
+
+const PAYLOAD_NAMES = { bomb: 'СБРОС', contact: 'КОНТАКТНЫЙ ВЗРЫВАТЕЛЬ', none: 'БЕЗ СНАРЯДА' };
+
+/** Прицел сброса для вида «камера вниз» (GOV) */
+function drawBombSight(ctx, W, H, { impact, impactScreen, position, attached, dropped }) {
+    const cx = W / 2, cy = H / 2;
+    const gold = 'rgba(255,204,51,0.92)';
+
+    ctx.save();
+
+    // ── Центральный прицел ──
+    ctx.strokeStyle = gold;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(cx, cy, 28, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - 52, cy); ctx.lineTo(cx - 14, cy);
+    ctx.moveTo(cx + 14, cy); ctx.lineTo(cx + 52, cy);
+    ctx.moveTo(cx, cy - 52); ctx.lineTo(cx, cy - 14);
+    ctx.moveTo(cx, cy + 14); ctx.lineTo(cx, cy + 52);
+    ctx.stroke();
+    ctx.fillStyle = gold;
+    ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+
+    // ── Шкала дальности слева от прицела ──
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 1;
+    for (let i = -3; i <= 3; i++) {
+        const y = cy + i * 22;
+        const len = i === 0 ? 14 : 8;
+        ctx.beginPath();
+        ctx.moveTo(cx - 66, y); ctx.lineTo(cx - 66 + len, y);
+        ctx.stroke();
+    }
+
+    // ── Маркер предсказанной точки падения на экране ──
+    if (impactScreen) {
+        const mx = impactScreen.x, my = impactScreen.y;
+
+        // линия от центра к маркеру (куда довернуть)
+        ctx.strokeStyle = 'rgba(255,204,51,0.35)';
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(mx, my); ctx.stroke();
+        ctx.setLineDash([]);
+
+        // сам маркер
+        ctx.strokeStyle = gold;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(mx, my, 13, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(mx - 19, my); ctx.lineTo(mx + 19, my);
+        ctx.moveTo(mx, my - 19); ctx.lineTo(mx, my + 19);
+        ctx.stroke();
+    }
+
+    // ── Текстовые данные ──
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 13px "JetBrains Mono", monospace';
+
+    let line1, line2, color;
+    if (impact && position) {
+        const dist = Math.hypot(impact.x - position.x, impact.z - position.z);
+        const fall = Math.max(0, position.y - impact.y);
+        line1 = `ТОЧКА СБРОСА: ${dist.toFixed(0)} м`;
+        line2 = `ВЫСОТА ПАДЕНИЯ: ${fall.toFixed(0)} м`;
+        color = '#ffcc33';
+    } else if (attached) {
+        line1 = 'ТОЧКА СБРОСА: —';
+        line2 = 'НЕТ ДАННЫХ (СЛИШКОМ ДАЛЕКО)';
+        color = 'rgba(255,255,255,0.45)';
+    } else {
+        line1 = dropped ? 'СНАРЯД СБРОШЕН' : 'СНАРЯД НЕ ПРИЦЕПЛЕН';
+        line2 = dropped ? '' : 'НАЖМИТЕ [N] ЧТОБЫ ПРИЦЕПИТЬ';
+        color = dropped ? '#00e664' : 'rgba(255,255,255,0.45)';
+    }
+
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath(); ctx.roundRect(cx - 150, cy + 66, 300, 46, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,204,51,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(cx - 150, cy + 66, 300, 46, 8); ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.font = 'bold 13px "JetBrains Mono", monospace';
+    ctx.fillText(line1, cx, cy + 86);
+    if (line2) {
+        ctx.font = '11px "JetBrains Mono", monospace';
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.fillText(line2, cx, cy + 103);
+    }
+
+    ctx.restore();
+}
+
+/** Индикатор снаряда (режим и состояние) */
+function drawPayloadBadge(ctx, W, H, { mode, armed, attached, dropped, fuse }) {
+    const name = PAYLOAD_NAMES[mode] || PAYLOAD_NAMES.bomb;
+    let state = '', color = 'rgba(255,255,255,0.5)';
+
+    if (mode === 'none') {
+        color = 'rgba(255,255,255,0.35)';
+    } else if (mode === 'contact') {
+        if (fuse === 'armed') { state = 'ВЗВЕДЁН'; color = '#ff8844'; }
+        else if (fuse === 'fired') { state = 'ПОДРЫВ'; color = '#ff4444'; }
+        else { state = 'НЕ ВЗВЕДЁН'; color = 'rgba(255,255,255,0.5)'; }
+    } else {
+        if (dropped) { state = 'СБРОШЕН'; color = '#00e664'; }
+        else if (attached && armed) { state = 'ГОТОВ'; color = '#00e664'; }
+        else { state = 'НЕ ПРИЦЕПЛЕН'; color = 'rgba(255,255,255,0.5)'; }
+    }
+
+    const label = state ? `${name} · ${state}` : name;
+    ctx.save();
+    ctx.font = 'bold 11px "JetBrains Mono", monospace';
+    const w = Math.max(150, ctx.measureText(label).width + 26);
+    const x = 14, y = H - 66;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.58)';
+    ctx.beginPath(); ctx.roundRect(x, y, w, 24, 6); ctx.fill();
+    ctx.strokeStyle = color + '';
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath(); ctx.roundRect(x, y, w, 24, 6); ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // мигание, когда взрыватель взведён
+    if (mode === 'contact' && fuse === 'armed' && Math.sin(performance.now() * 0.01) > 0) {
+        ctx.fillStyle = '#ff8844';
+        ctx.beginPath(); ctx.arc(x + 11, y + 12, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.fillText(label, x + (mode === 'contact' && fuse === 'armed' ? 20 : 12), y + 16);
+    ctx.restore();
+}
+
+/** Всплывающее сообщение по центру (взведение, сброс, подрыв) */
+function drawOsdToast(ctx, W, H, text, tone) {
+    const color = tone === 'warn' ? '#ff8844' : tone === 'ok' ? '#00e664' : '#38b6ff';
+    const cx = W / 2, cy = H / 2;
+    ctx.save();
+    ctx.font = 'bold 17px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    const w = ctx.measureText(text).width + 44;
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.beginPath(); ctx.roundRect(cx - w / 2, cy - 140, w, 38, 8); ctx.fill();
+    ctx.strokeStyle = color + '99';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.roundRect(cx - w / 2, cy - 140, w, 38, 8); ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fillText(text, cx, cy - 115);
+    ctx.restore();
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // ДИНАМИЧЕСКИЙ СЛОЙ
 // ═════════════════════════════════════════════════════════════════════════════
 export function drawHUDDynamic(canvas, ctx, frame, engineConfig, droneState, gateObjects, nextGateIdx) {
@@ -419,6 +575,8 @@ export function drawHUDDynamic(canvas, ctx, frame, engineConfig, droneState, gat
         cameraMode, velocity, position, throttle, rotation,
         health, battery, turtleMode, isCrashed,
         raceTimer, altHoldTarget, fps,
+        bombMode, bombArmed, bombAttached, bombDropped, bombFuse,
+        bombImpact, bombImpactScreen, bombEvent, bombEventTone,
     } = droneState;
 
     if (cameraMode === 'third') {
@@ -458,8 +616,13 @@ export function drawHUDDynamic(canvas, ctx, frame, engineConfig, droneState, gat
     drawTimerLeft(ctx, tx, ty + gap * 5 + 16, raceTimer);
     ctx.restore();
 
-    // ── Авиагоризонт (в центре экрана) ────────────────────────────────────────
-    if (!isCrashed) {
+    // ── Центр экрана: авиагоризонт, а в виде «камера вниз» — прицел сброса ────
+    if (!isCrashed && cameraMode === 'gov') {
+        drawBombSight(ctx, W, H, {
+            impact: bombImpact, impactScreen: bombImpactScreen, position,
+            attached: bombAttached, dropped: bombDropped,
+        });
+    } else if (!isCrashed) {
         drawAttitudeHUD(ctx, cx, cy, rotation, velocity);
     }
 
@@ -502,6 +665,12 @@ export function drawHUDDynamic(canvas, ctx, frame, engineConfig, droneState, gat
     // ── Батарейка (лево-низ) ──────────────────────────────────────────────────
     drawBatteryBox(ctx, 12, H - 32, battery || 0);
 
+    // ── Снаряд: режим и состояние (над батарейкой) ───────────────────────────
+    drawPayloadBadge(ctx, W, H, {
+        mode: bombMode, armed: bombArmed, attached: bombAttached,
+        dropped: bombDropped, fuse: bombFuse,
+    });
+
     // ── Дроссель вертикальный (право-центр) ──────────────────────────────────
     {
         const tbX = W - 22, tbH = 130, tbY = cy - 65;
@@ -530,6 +699,9 @@ export function drawHUDDynamic(canvas, ctx, frame, engineConfig, droneState, gat
         ctx.fillText(`${fpsVal} FPS`, W - 40, 25);
         ctx.restore();
     }
+
+    // ── Сообщение по снаряду (взведение, сброс, подрыв) ──────────────────────
+    if (bombEvent) drawOsdToast(ctx, W, H, bombEvent, bombEventTone);
 
     // ── Краш ─────────────────────────────────────────────────────────────────
     if (isCrashed && !turtleMode) {

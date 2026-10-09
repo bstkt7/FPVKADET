@@ -14,36 +14,40 @@ export const globalStyles = `
     --red:    ${T.red};
   }
 
-  body { background: ${T.bg}; color: ${T.text}; overflow: hidden; }
+  body {
+    background: ${T.bg}; color: ${T.text}; overflow: hidden;
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  }
 
-  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 2px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(0,230,100,0.3); }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 6px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(0,230,100,0.45); background-clip: content-box; }
 
   select {
     appearance: none;
     -webkit-appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='rgba(255,255,255,0.3)'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M0 0l6 8 6-8z' fill='rgba(255,255,255,0.45)'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
-    background-position: right 12px center;
+    background-position: right 16px center;
   }
-  select option { background: #0e0e12; color: #d4d4d4; }
+  select option { background: #0e0e12; color: #e2e6ea; }
 
   input[type=range] {
     -webkit-appearance: none;
-    width: 100%; height: 2px;
-    background: rgba(255,255,255,0.1);
-    border-radius: 1px; outline: none;
+    width: 100%; height: 6px;
+    background: rgba(255,255,255,0.12);
+    border-radius: 3px; outline: none;
   }
   input[type=range]::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 14px; height: 14px; border-radius: 50%;
+    width: 22px; height: 22px; border-radius: 50%;
     background: var(--accent); cursor: pointer;
-    box-shadow: 0 0 8px rgba(0,230,100,0.5);
+    border: 3px solid #0b0f14;
+    box-shadow: 0 0 14px rgba(0,230,100,0.55);
     transition: transform 0.15s;
   }
-  input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.25); }
+  input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.15); }
 
   @keyframes fadeIn {
     from { opacity: 0; transform: translateY(6px); }

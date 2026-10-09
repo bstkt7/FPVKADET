@@ -2,15 +2,15 @@
 // Единственный источник истины — используется и в UI (SettingsModal, StartScreen)
 
 export const MAP_LABELS = {
-    hangar:     'Обучающий ангар',
-    open_field: 'Открытое поле — зигзаг',
-    city_run:   'Городской кросс',
+    hangar:     'Ангар «Кадет» — тренировочный комплекс',
+    open_field: 'Лесная трасса — виражи между сосен',
+    city_run:   'Ночной город — неоновый кросс',
 };
 
 export const MAP_SHORT_LABELS = {
     hangar:     'Ангар',
-    open_field: 'Поле',
-    city_run:   'Город',
+    open_field: 'Лес',
+    city_run:   'Ночной город',
 };
 
 export const WEATHER_LABELS = {
@@ -23,6 +23,19 @@ export const DRONE_CLASS_LABELS = {
     tiny_whoop:   'Tiny Whoop',
     freestyle_5:  '5" Freestyle',
     heavy_sync:   'Heavy Sync',
+};
+
+/** Тип снаряда под дроном */
+export const PAYLOAD_LABELS = {
+    bomb:    'Сброс снаряда (прицел в виде GOV)',
+    contact: 'Контактный взрыватель (щупы спереди)',
+    none:    'Без снаряда',
+};
+
+export const PAYLOAD_SHORT_LABELS = {
+    bomb:    'Сброс',
+    contact: 'Контакт',
+    none:    'Нет',
 };
 
 export const DRONE_MODE_LABELS = {

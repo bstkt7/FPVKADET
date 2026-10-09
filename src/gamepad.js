@@ -1,11 +1,14 @@
 // ── gamepad.js ────────────────────────────────────────────────────────────────
 
+import { AXIS_INFO as AX } from './config/axes.js';
+
 let infoElement = null;
 let canvasElement = null;
 let ctx = null;
 
-const RADIUS = 46;
-const PADDING = 14;
+const RADIUS = 38;
+const PADDING = 66;
+const BAR_W = 14;
 
 let leftCenterX = 0;
 let rightCenterX = 0;
@@ -28,9 +31,17 @@ export const gamepadState = {
     throttle: 0,
     arcadeMode: false,
     justPressedSquare: false,
+    // Защёлки для интерфейса (LB/RB/Y): выставляются по фронту кнопки и
+    // сбрасываются тем, кто их прочитал — так нажатие не теряется между кадрами
+    uiPrev: false,
+    uiNext: false,
+    uiAction: false,
 };
 
 let _lastBtn2 = false;
+let _lastBtn3 = false;
+let _lastBtn4 = false;
+let _lastBtn5 = false;
 
 let _controllerType = 'gamepad';
 
@@ -54,6 +65,8 @@ const KB_THROTTLE_SPEED = 0.012; // Скорость набора газа (W/S)
 // Подключаем слушатели клавы прямо здесь
 window.addEventListener('keydown', e => keys.add(e.code));
 window.addEventListener('keyup', e => keys.delete(e.code));
+// Alt+Tab с зажатой клавишей иначе оставит её «залипшей»
+window.addEventListener('blur', () => keys.clear());
 
 // ── Утилиты ───────────────────────────────────────────────────────────────────
 function detectType(id = '') {
@@ -121,8 +134,10 @@ function processKeyboard() {
     if (keys.has('KeyS')) _kbThrottle -= KB_THROTTLE_SPEED;
     _kbThrottle = Math.max(0, Math.min(1, _kbThrottle));
 
-    // Целевые значения для стиков (-1 .. 1)
-    const tPitch = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0);
+    // Целевые значения для стиков (-1 .. 1).
+    // Соглашение единое для всего проекта: стик ВВЕРХ = +1 («нос вниз/вперёд»),
+    // стик ВПРАВО = +1 («крен вправо»).
+    const tPitch = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
     const tRoll = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
     const tYaw = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
 
@@ -145,116 +160,129 @@ function clearCanvas() {
     ctx.clearRect(0, 0, canvasElement.width, canvasElement.height);
 }
 
-function drawStick(cx, cy, rawX, rawY, label, accent) {
+function drawStick(cx, cy, rawX, rawY, side) {
     const R = RADIUS;
-    if (label === 'L') {
+    if (side === 'L') {
         _dispLX = lerp(_dispLX, rawX, DISP_SMOOTH);
         _dispLY = lerp(_dispLY, rawY, DISP_SMOOTH);
     } else {
         _dispRX = lerp(_dispRX, rawX, DISP_SMOOTH);
         _dispRY = lerp(_dispRY, rawY, DISP_SMOOTH);
     }
-    const dx = label === 'L' ? _dispLX : _dispRX;
-    const dy = label === 'L' ? _dispLY : _dispRY;
+    const dx = side === 'L' ? _dispLX : _dispRX;
+    const dy = side === 'L' ? _dispLY : _dispRY;
 
     const px = cx + dx * R;
     const py = cy - dy * R;
 
-    ctx.save();
-    const glowGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, R + 6);
-    glowGrad.addColorStop(0, accent + '10');
-    glowGrad.addColorStop(1, 'transparent');
-    ctx.fillStyle = glowGrad;
-    ctx.beginPath(); ctx.arc(cx, cy, R + 6, 0, Math.PI * 2); ctx.fill();
+    const colV = side === 'L' ? AX.throttle.color : AX.pitch.color;  // вертикаль
+    const colH = side === 'L' ? AX.yaw.color : AX.roll.color;        // горизонталь
+    const aV = axisAlpha(rawY), aH = axisAlpha(rawX);
+    const ringCol = aV >= aH ? colV : colH;
+    const ringA = Math.max(aV, aH);
 
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.save();
+
+    // Фон-«стакан»
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, R + 8);
+    grad.addColorStop(0, 'rgba(255,255,255,0.055)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.6)');
+    ctx.fillStyle = grad;
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
 
-    ctx.strokeStyle = accent + '55';
-    ctx.lineWidth = 1.5;
+    // Рамка: подсвечивается цветом активной оси
+    ctx.globalAlpha = 0.18 + ringA * 0.82;
+    ctx.strokeStyle = ringCol;
+    ctx.lineWidth = 1.8;
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 4]);
-    ctx.beginPath(); ctx.arc(cx, cy, R * 0.12, 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    // Крест
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.moveTo(cx - R * 0.85, cy); ctx.lineTo(cx + R * 0.85, cy);
-    ctx.moveTo(cx, cy - R * 0.85); ctx.lineTo(cx, cy + R * 0.85);
+    ctx.moveTo(cx - R * 0.82, cy); ctx.lineTo(cx + R * 0.82, cy);
+    ctx.moveTo(cx, cy - R * 0.82); ctx.lineTo(cx, cy + R * 0.82);
     ctx.stroke();
 
+    // Отрезок от центра к точке стика
     const dist = Math.hypot(dx, dy);
     if (dist > 0.01) {
         const lineGrad = ctx.createLinearGradient(cx, cy, px, py);
         lineGrad.addColorStop(0, 'rgba(255,255,255,0.05)');
-        lineGrad.addColorStop(1, accent + 'cc');
+        lineGrad.addColorStop(1, ringCol + 'cc');
         ctx.strokeStyle = lineGrad;
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
     }
 
+    // Точка стика
+    const dotCol = side === 'L' ? '#7fe9ff' : '#ffd166';
     if (dist > 0.02) {
-        const trailGrad = ctx.createRadialGradient(px, py, 0, px, py, 16);
-        trailGrad.addColorStop(0, accent + '35');
-        trailGrad.addColorStop(1, 'transparent');
-        ctx.fillStyle = trailGrad;
+        const trail = ctx.createRadialGradient(px, py, 0, px, py, 16);
+        trail.addColorStop(0, dotCol + '40');
+        trail.addColorStop(1, 'transparent');
+        ctx.fillStyle = trail;
         ctx.beginPath(); ctx.arc(px, py, 16, 0, Math.PI * 2); ctx.fill();
     }
-
-    const dotGrad = ctx.createRadialGradient(px, py, 0, px, py, 7);
-    dotGrad.addColorStop(0, '#fff');
-    dotGrad.addColorStop(0.3, accent);
-    dotGrad.addColorStop(1, accent + '00');
+    const dotGrad = ctx.createRadialGradient(px, py, 0, px, py, 7.5);
+    dotGrad.addColorStop(0, '#ffffff');
+    dotGrad.addColorStop(0.35, dotCol);
+    dotGrad.addColorStop(1, dotCol + '00');
     ctx.fillStyle = dotGrad;
-    ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(px, py, 7.5, 0, Math.PI * 2); ctx.fill();
 
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
-
-    ctx.fillStyle = accent + 'bb';
-    ctx.font = `bold 9px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.fillText(label, cx, cy + R + 13);
     ctx.restore();
 }
 
-function drawThrottleBar(x, y, w, h, value, accent) {
+/** Яркость подписи оси: 0 — стик в центре, 1 — отклонён */
+function axisAlpha(v) {
+    return Math.min(1, Math.abs(v) * 2.4);
+}
+
+/** Подпись оси вокруг стика (как в детской «Академии») */
+function axisLabel(text, x, y, color, active) {
+    ctx.save();
+    ctx.font = `bold 8px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = active ? color : 'rgba(255,255,255,0.30)';
+    if (active) { ctx.shadowColor = color; ctx.shadowBlur = 8; }
+    ctx.fillText(text, x, y);
+    ctx.restore();
+}
+
+function drawThrottleBar(x, y, w, h, value, color) {
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.beginPath(); ctx.roundRect(x - 1, y - 1, w + 2, h + 2, 4); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.fill();
 
     const fillH = h * value;
-    const color = value > 0.6 ? '#00e664' : value > 0.3 ? '#ffcc00' : '#ff5533';
     const barGrad = ctx.createLinearGradient(x, y + h, x, y);
     barGrad.addColorStop(0, color + '44');
-    barGrad.addColorStop(value, color + 'dd');
-    barGrad.addColorStop(Math.min(1, value + 0.01), 'transparent');
+    barGrad.addColorStop(1, color);
     ctx.fillStyle = barGrad;
-    ctx.beginPath(); ctx.roundRect(x + 1, y + h - fillH, w - 2, fillH, 2); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(x + 1.5, y + h - fillH, w - 3, fillH, 4); ctx.fill();
 
-    ctx.strokeStyle = accent + '40';
+    ctx.strokeStyle = color + '80';
     ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.roundRect(x, y, w, h, 3); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.stroke();
 
     for (let i = 1; i < 4; i++) {
         const ly = y + h * (1 - i * 0.25);
-        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.09)';
         ctx.lineWidth = 0.5;
         ctx.beginPath(); ctx.moveTo(x + 2, ly); ctx.lineTo(x + w - 2, ly); ctx.stroke();
     }
 
     ctx.fillStyle = color;
-    ctx.font = `bold 8px "JetBrains Mono", monospace`;
+    ctx.font = `bold 9px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
-    ctx.fillText(Math.round(value * 100) + '%', x + w / 2, y - 4);
-
-    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(Math.round(value * 100) + '%', x + w / 2, y - 8);
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
     ctx.font = `8px "JetBrains Mono", monospace`;
-    ctx.fillText('T', x + w / 2, y + h + 13);
+    ctx.fillText(AX.throttle.name, x + w / 2, y + h + 12);
     ctx.restore();
 }
 
@@ -263,17 +291,45 @@ function drawVisualizer(lx, ly, rx, ry, throttleVal, labelStr, accent) {
     const W = canvasElement.width;
     clearCanvas();
 
-    drawStick(leftCenterX, centerY, lx, ly, 'L', accent);
-    drawStick(rightCenterX, centerY, rx, ry, 'R', accent);
+    const gap = RADIUS + 11;
 
-    const tbW = 9, tbH = RADIUS * 2;
-    drawThrottleBar(W / 2 - tbW / 2, centerY - RADIUS, tbW, tbH, throttleVal, accent);
-
+    // Что за пульт подключён
     ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.30)';
-    ctx.font = `bold 8px "JetBrains Mono", monospace`;
+    ctx.font = `bold 9px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
-    ctx.fillText(labelStr, W / 2, centerY - RADIUS - 6);
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = accent;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 8;
+    ctx.fillText(labelStr, W / 2, 12);
+    ctx.restore();
+
+    drawStick(leftCenterX, centerY, lx, ly, 'L');
+    drawStick(rightCenterX, centerY, rx, ry, 'R');
+    drawThrottleBar(W / 2 - BAR_W / 2, centerY - RADIUS, BAR_W, RADIUS * 2, throttleVal, AX.throttle.color);
+
+    // Подписи вокруг левого стика: высота (газ) и поворот (рыскание)
+    const aLy = axisAlpha(ly), aLx = axisAlpha(lx);
+    const aRy = axisAlpha(ry), aRx = axisAlpha(rx);
+    axisLabel(AX.throttle.up, leftCenterX, centerY - gap, AX.throttle.color, aLy > 0.15);
+    axisLabel(AX.throttle.down, leftCenterX, centerY + gap, AX.throttle.color, aLy > 0.15);
+    axisLabel('◀', leftCenterX - gap - 7, centerY, AX.yaw.color, aLx > 0.15);
+    axisLabel('▶', leftCenterX + gap + 7, centerY, AX.yaw.color, aLx > 0.15);
+
+    // Подписи правого стика: тангаж (нос) и крен
+    axisLabel('НОС ВНИЗ', rightCenterX, centerY - gap, AX.pitch.color, aRy > 0.15);
+    axisLabel('НОС ВВЕРХ', rightCenterX, centerY + gap, AX.pitch.color, aRy > 0.15);
+    axisLabel('◀', rightCenterX - gap - 7, centerY, AX.roll.color, aRx > 0.15);
+    axisLabel('▶', rightCenterX + gap + 7, centerY, AX.roll.color, aRx > 0.15);
+
+    // Пояснения снизу
+    ctx.save();
+    ctx.font = '8px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(255,255,255,0.34)';
+    ctx.fillText('ВЫСОТА + ПОВОРОТ', leftCenterX, centerY + RADIUS + 24);
+    ctx.fillText('НАКЛОН', rightCenterX, centerY + RADIUS + 24);
     ctx.restore();
 }
 
@@ -293,13 +349,13 @@ function updateStateOnly() {
         gamepadState.connected = false;
         processKeyboard();
 
-        if (infoElement) infoElement.textContent = 'КЛАВИАТУРА [WASD + СТРЕЛКИ]';
+        if (infoElement) infoElement.textContent = 'КЛАВИАТУРА · WASD + СТРЕЛКИ';
 
         // Рисуем виртуальные стики
         const lx = _kbYaw;
         const ly = (_kbThrottle * 2) - 1; // визуальный стик газа (-1..1)
         const rx = _kbRoll;
-        const ry = -_kbPitch; // Инверсия для визуала
+        const ry = _kbPitch;              // вверх = +1 (нос вниз/вперёд) — как у геймпада
 
         drawVisualizer(lx, ly, rx, ry, _kbThrottle, 'КЛАВИАТУРА', '#ff00aa'); // Розовый цвет для клавы
         return;
@@ -321,16 +377,27 @@ function updateStateOnly() {
     gamepadState.justPressedSquare = btn2 && !_lastBtn2;
     _lastBtn2 = btn2;
 
+    // LB / RB / Y — для «Академии»: уроки и «попробовать самому»
+    const b3 = gp.buttons[3]?.pressed || false;
+    const b4 = gp.buttons[4]?.pressed || false;
+    const b5 = gp.buttons[5]?.pressed || false;
+    if (b3 && !_lastBtn3) gamepadState.uiAction = true;
+    if (b4 && !_lastBtn4) gamepadState.uiPrev = true;
+    if (b5 && !_lastBtn5) gamepadState.uiNext = true;
+    _lastBtn3 = b3; _lastBtn4 = b4; _lastBtn5 = b5;
+
     if (infoElement) {
-        infoElement.textContent = `${gamepadState.type.toUpperCase()}${gamepadState.arcadeMode ? ' [ARCADE]' : ''}`;
+        infoElement.textContent = `${gamepadState.type.toUpperCase()}${gamepadState.arcadeMode ? ' · ARCADE' : ''} · D-PAD = МЕНЮ`;
     }
 
     const type = gamepadState.type;
     const accent = type === 'dualshock' ? '#00aaff' : type === 'xbox' ? '#00e664' : '#ffcc00';
 
-    // Визуализация: левый стик = yaw(X)/throttle(Y), правый = roll(X)/pitch(Y)
-    const lx = _controllerType === 'fpv' ? dz(gp.axes[2] ?? 0) : dz(gp.axes[0] ?? 0);
-    const ly = _controllerType === 'fpv' ? -(dz(gp.axes[3] ?? 0)) : -(dz(gp.axes[1] ?? 0));
+    // Визуализация: левый стик = yaw(X)/throttle(Y), правый = roll(X)/pitch(Y).
+    // В режиме FPV-пульта каналы приходят в другом порядке (a[2]/a[3] — левый
+    // стик, a[0]/a[1] — правый, см. normalizeAxes), поэтому оси берём по смыслу.
+    const lx = _controllerType === 'fpv' ? dz(gp.axes[3] ?? 0) : dz(gp.axes[0] ?? 0);
+    const ly = _controllerType === 'fpv' ? -(dz(gp.axes[2] ?? 0)) : -(dz(gp.axes[1] ?? 0));
     const rx = _controllerType === 'fpv' ? dz(gp.axes[0] ?? 0) : dz(gp.axes[2] ?? 0);
     const ry = _controllerType === 'fpv' ? -(dz(gp.axes[1] ?? 0)) : -(dz(gp.axes[3] ?? 0));
 
@@ -353,15 +420,20 @@ export function setControllerType(type) {
     _controllerType = type;
 }
 
+/** Сбросить накопленный клавиатурный газ (нужно «Академии» при старте урока) */
+export function resetKeyboardThrottle() {
+    _kbThrottle = 0;
+}
+
 export function initGamepadVisualizer(infoEl, canvasEl) {
     infoElement = infoEl;
     canvasElement = canvasEl;
     if (!canvasElement) return;
 
     ctx = canvasElement.getContext('2d');
-    leftCenterX = PADDING + RADIUS;
-    rightCenterX = canvasElement.width - PADDING - RADIUS;
-    centerY = canvasElement.height / 2 - 6;
+    leftCenterX = PADDING;
+    rightCenterX = canvasElement.width - PADDING;
+    centerY = 74;
 
     updateStateOnly();
 }

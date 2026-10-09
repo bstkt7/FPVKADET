@@ -27,11 +27,20 @@ export function createWeatherParticles(scene, weather, quality = 'medium') {
 
 export function updateWeatherParticles(particles, delta, weather, dronePos) {
     if (!particles) return;
+
+    // Частиц бывает до 4000, и каждая — это JS-итерация + перезаливка буфера
+    // каждый кадр. Для дождя/снега достаточно ~30 обновлений в секунду: глазу
+    // разницы нет, а процессор разгружается вдвое.
+    particles.userData.acc = (particles.userData.acc || 0) + delta;
+    if (particles.userData.acc < 0.032) return;
+    const dt = particles.userData.acc;
+    particles.userData.acc = 0;
+
     const pos   = particles.geometry.attributes.position.array;
     const speed = weather === 'rain' ? 80 : 20;
     const count = pos.length / 3;
     for (let i = 0; i < count; i++) {
-        pos[i * 3 + 1] -= speed * delta;
+        pos[i * 3 + 1] -= speed * dt;
 
         const dx = pos[i * 3]     - dronePos.x;
         const dz = pos[i * 3 + 2] - dronePos.z;

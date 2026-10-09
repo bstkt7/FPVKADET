@@ -9,6 +9,9 @@ import { SettingsModal } from './components/modals/SettingsModal.jsx';
 import { InGameButtons } from './components/GameOverlay.jsx';
 import { StartScreen } from './components/StartScreen.jsx';
 import { LeaderboardModal } from './components/modals/LeaderboardModal.jsx';
+import { KidsAcademy } from './components/KidsAcademy.jsx';
+import { installUiNav } from './uiNav.js';
+import { MAP_LABELS, PAYLOAD_LABELS } from './config/labels.js';
 import { DRONE_CLASSES } from './physics.js';
 
 // ── Дефолтные настройки ───────────────────────────────────────────────────────
@@ -30,6 +33,7 @@ const DEFAULT_SETTINGS = {
     arcadeMode: false,
     quality: 'medium',
     cameraMode: 'fpv',
+    payload: 'bomb',          // 'bomb' (сброс) | 'contact' (контактный взрыватель) | 'none'
     pid: null,
 };
 
@@ -38,8 +42,18 @@ function loadSettings() {
         const saved = localStorage.getItem('fpv_settings');
         if (saved) {
             const parsed = JSON.parse(saved);
-            if (parsed.map === 'tutorial') {
-                parsed.map = 'hangar';
+            // Старое обучение (карта 'tutorial') удалено — уводим такие настройки в ангар
+            if (!MAP_LABELS[parsed.map]) {
+                parsed.map = DEFAULT_SETTINGS.map;
+            }
+            // Режим вида: из UI выбираются только FPV и GOV, а в старых настройках
+            // мог остаться 'third' (камера третьего лица в движке не обновляется)
+            if (parsed.cameraMode !== 'fpv' && parsed.cameraMode !== 'gov') {
+                parsed.cameraMode = DEFAULT_SETTINGS.cameraMode;
+            }
+            // Тип снаряда: если значение неизвестное — берём сброс
+            if (!PAYLOAD_LABELS[parsed.payload]) {
+                parsed.payload = DEFAULT_SETTINGS.payload;
             }
             return { ...DEFAULT_SETTINGS, ...parsed };
         }
@@ -54,14 +68,14 @@ function saveSettings(s) {
 export default function App() {
     const [settings, setSettings] = useState(loadSettings);
     const [started, setStarted] = useState(false);
-    const [tutorialMode, setTutorialMode] = useState(false);
+    const [academy, setAcademy] = useState(false);      // детский режим обучения («Академия FPV»)
     const [showInstr, setShowInstr] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [showLb, setShowLb] = useState(false);
     const [gpLabel, setGpLabel] = useState('НЕТ');
     const [gpConnected, setGpConnected] = useState(false);
 
-    const threeRef = useRef(null);
+    const threeRef = useRef(null);      // контейнер, в который кладём свежий canvas
     const hudRef = useRef(null);
     const hudStaticRef = useRef(null);
     const gpCanvasRef = useRef(null);
@@ -81,6 +95,9 @@ export default function App() {
             return next;
         });
     }, []);
+
+    // ── Навигация по интерфейсу геймпадом (крестовина + A/B) ────────────────
+    useEffect(() => installUiNav(), []);
 
     // ── Геймпад-пульс ─────────────────────────────────────────────────────────
     useEffect(() => {
@@ -104,7 +121,7 @@ export default function App() {
 
     // ── Фоновая музыка меню ───────────────────────────────────────────────────
     useEffect(() => {
-        if (started) {
+        if (started || academy) {
             if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
             return;
         }
@@ -121,17 +138,27 @@ export default function App() {
             document.removeEventListener('keydown', play);
             audio.pause(); audio.src = '';
         };
-    }, [started]);
+    }, [started, academy]);
 
     // ── Инициализация геймпад-визуализатора ───────────────────────────────────
+    //  Перезапускаем и при смене карты/погоды: движок при своём dispose
+    //  сбрасывает ссылки визуализатора.
     useEffect(() => {
         if (!started) return;
         initGamepadVisualizer(gpInfoRef.current, gpCanvasRef.current);
-    }, [started]);
+    }, [started, settings.map, settings.weather]);
 
-    // ── Запуск движка  ────────────────────────────────────────────────────────
+    // ── Запуск движка ─────────────────────────────────────────────────────────
+    //  Карта и погода пересоздают сцену целиком (движок перезапускается), поэтому
+    //  canvas каждый раз новый: второй WebGLRenderer на том же canvas нежелателен.
     useEffect(() => {
         if (!started) return;
+        const host = threeRef.current;
+        if (!host) return;
+
+        const canvas = document.createElement('canvas');
+        canvas.style.cssText = 'width:100%;height:100%;display:block';
+        host.appendChild(canvas);
 
         const cls = DRONE_CLASSES[settings.droneClass] || DRONE_CLASSES['freestyle_5'];
         const pid = (settings.pid && settings.pid._fromClass === settings.droneClass)
@@ -139,13 +166,13 @@ export default function App() {
             : cls.defaultPID;
 
         const dispose = initEngine({
-            threeCanvas: threeRef.current,
+            threeCanvas: canvas,
             hudCanvas: hudRef.current,
             hudStaticCanvas: hudStaticRef.current,
             infoElement: gpInfoRef.current,
             config: {
                 ...settings,
-                map: tutorialMode ? 'tutorial' : settings.map,
+                map: MAP_LABELS[settings.map] ? settings.map : DEFAULT_SETTINGS.map,
                 fov: settings.fov,
                 sensitivity: settings.sensitivity,
                 groundFriction: settings.groundFriction,
@@ -159,21 +186,15 @@ export default function App() {
                 disposeRef.current();
                 disposeRef.current = null;
             }
+            if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
         };
-    }, [started]); // eslint-disable-line react-hooks/exhaustive-deps
+        // settings.map / settings.weather — чтобы смена карты и погоды в настройках
+        // применялась сразу (перезапуск сцены), а не после выхода в меню
+    }, [started, settings.map, settings.weather]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // ── Обработчики ──────────────────────────────────────────────────────────
     const handleStart = useCallback(() => {
         tryAudioInit();
-        setTutorialMode(false);
-        setSettings(prev => {
-            if (prev.map === 'tutorial') {
-                const next = { ...prev, map: 'hangar' };
-                saveSettings(next);
-                return next;
-            }
-            return prev;
-        });
         setStarted(true);
     }, []);
 
@@ -182,27 +203,35 @@ export default function App() {
             disposeRef.current();
             disposeRef.current = null;
         }
-        setTutorialMode(false);
         setStarted(false);
     }, []);
 
-    const handleStartTutorial = useCallback(() => {
-        tryAudioInit();
-        setTutorialMode(true);
-        setStarted(true);
+    // ── Детский режим обучения («Академия FPV») ───────────────────────────────
+    const handleStartAcademy = useCallback(() => {
+        setAcademy(true);
     }, []);
+
+    const handleExitAcademy = useCallback(() => {
+        setAcademy(false);
+    }, []);
+
+    /** Из академии — сразу в боевой полёт */
+    const handleAcademyFly = useCallback(() => {
+        setAcademy(false);
+        handleStart();
+    }, [handleStart]);
 
     // ── Рендер ───────────────────────────────────────────────────────────────
     return (
         <>
             <style>{globalStyles}</style>
 
-            <canvas
+            {/* 3D-сцена: canvas создаётся заново на каждый запуск движка */}
+            <div
                 ref={threeRef}
                 id="threeCanvas"
                 style={{
                     position: 'fixed', inset: 0,
-                    width: '100%', height: '100%',
                     display: started ? 'block' : 'none',
                     zIndex: 1,
                 }}
@@ -249,21 +278,30 @@ export default function App() {
                             fontSize: 11,
                         }}
                     />
-                    <canvas ref={gpCanvasRef} width={240} height={140} style={{ display: 'block' }} />
+                    <canvas ref={gpCanvasRef} width={460} height={150} style={{ display: 'block' }} />
                 </div>
             )}
 
-            {!started && (
+            {!started && !academy && (
                 <StartScreen
                     settings={settings}
                     gpConnected={gpConnected}
                     gpLabel={gpLabel}
                     onStart={handleStart}
-                    onStartTutorial={handleStartTutorial}
+                    onStartAcademy={handleStartAcademy}
                     onShowInstr={() => setShowInstr(true)}
                     onShowSettings={() => setShowSettings(true)}
                     onShowLeaderboard={() => setShowLb(true)}
                     onChange={changeSetting}
+                />
+            )}
+
+            {academy && (
+                <KidsAcademy
+                    onExit={handleExitAcademy}
+                    onFly={handleAcademyFly}
+                    controllerType={settings.controllerType}
+                    invertPitch={settings.invertPitch}
                 />
             )}
 
