@@ -371,6 +371,7 @@ export function StartScreen({
     gpConnected,
     gpLabel,
     onStart,
+    onStartDuo,
     onStartAcademy,
     onShowInstr,
     onShowSettings,
@@ -683,6 +684,83 @@ export function StartScreen({
                         ▶&nbsp; ЗАПУСТИТЬ ПОЛЁТ
                     </button>
 
+                    {/* Отдельный режим для двоих: вертикальный сплитскрин от
+                        третьего лица, два DualShock и длинная трасса с
+                        кольцами, окнами, стенами и боковыми ограничителями. */}
+                    <button
+                        onClick={onStartDuo}
+                        title="Дуэль двух пилотов: сплитскрин от третьего лица и два DualShock"
+                        style={{
+                            width: '100%',
+                            minHeight: 58,
+                            marginTop: 8,
+                            borderRadius: 3,
+                            border: '1px solid rgba(255,180,74,0.65)',
+                            borderLeft: '5px solid #ffb44a',
+                            background: 'linear-gradient(90deg, rgba(8,30,46,0.92), rgba(38,27,14,0.90))',
+                            color: TEXT,
+                            fontFamily: T.mono,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            padding: '7px 16px 7px 16px',
+                            boxShadow: 'inset 0 0 30px rgba(45,226,255,0.035), 0 10px 30px rgba(0,0,0,0.25)',
+                            transition: 'background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease',
+                        }}
+                        onMouseEnter={e => {
+                            e.currentTarget.style.background = 'linear-gradient(90deg, rgba(20,62,86,0.98), rgba(68,46,20,0.95))';
+                            e.currentTarget.style.borderColor = 'rgba(255,205,125,0.95)';
+                            e.currentTarget.style.boxShadow = 'inset 0 0 36px rgba(45,226,255,0.08), 0 12px 34px rgba(0,0,0,0.32)';
+                        }}
+                        onMouseLeave={e => {
+                            e.currentTarget.style.background = 'linear-gradient(90deg, rgba(8,30,46,0.92), rgba(38,27,14,0.90))';
+                            e.currentTarget.style.borderColor = 'rgba(255,180,74,0.65)';
+                            e.currentTarget.style.boxShadow = 'inset 0 0 30px rgba(45,226,255,0.035), 0 10px 30px rgba(0,0,0,0.25)';
+                        }}
+                    >
+                        <span style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            minWidth: 0,
+                        }}>
+                            <span style={{ color: '#2de2ff', fontSize: 12 }}>02</span>
+                            <span style={{ color: '#ffb44a', fontSize: 12, letterSpacing: 0 }}>★★</span>
+                            <span style={{
+                                fontSize: 'clamp(12px, 1vw, 15px)',
+                                letterSpacing: 'clamp(0.8px, 0.12vw, 2px)',
+                                whiteSpace: 'nowrap',
+                            }}>
+                                ДУЭЛЬ ДВУХ ПИЛОТОВ
+                            </span>
+                            {!isMobile && (
+                                <span style={{
+                                    marginLeft: 'auto',
+                                    fontFamily: T.mono,
+                                    fontSize: 8.5,
+                                    fontWeight: 600,
+                                    letterSpacing: 1.1,
+                                    color: 'rgba(255,205,125,0.72)',
+                                    whiteSpace: 'nowrap',
+                                }}>
+                                    2 DUALSHOCK
+                                </span>
+                            )}
+                        </span>
+                        <span style={{
+                            display: 'block',
+                            marginTop: 4,
+                            paddingLeft: 20,
+                            fontFamily: T.sans,
+                            fontSize: 10.5,
+                            fontWeight: 400,
+                            letterSpacing: 0.15,
+                            color: 'rgba(242,245,247,0.58)',
+                        }}>
+                            Сплитскрин от 3-го лица · длинная трасса с окнами, кольцами и стенами
+                        </span>
+                    </button>
+
                     {/* Академия — без жёлто-фиолетовой мешанины */}
                     <button
                         onClick={onStartAcademy}
@@ -712,7 +790,7 @@ export function StartScreen({
                             e.currentTarget.style.borderColor = LINE;
                         }}
                     >
-                        <span style={{ color: ACCENT }}>01</span>
+                        <span style={{ color: ACCENT }}>03</span>
                         &nbsp;&nbsp; АКАДЕМИЯ — ОБУЧЕНИЕ ДЛЯ ДЕТЕЙ
                     </button>
 

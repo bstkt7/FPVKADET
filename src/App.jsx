@@ -10,6 +10,7 @@ import { InGameButtons } from './components/GameOverlay.jsx';
 import { StartScreen } from './components/StartScreen.jsx';
 import { LeaderboardModal } from './components/modals/LeaderboardModal.jsx';
 import { KidsAcademy } from './components/KidsAcademy.jsx';
+import { DuoRace } from './components/DuoRace.jsx';
 import { TouchControls } from './components/TouchControls.jsx';
 import { StickCalibration } from './components/StickCalibration.jsx';
 import { installUiNav } from './uiNav.js';
@@ -77,7 +78,10 @@ function detectMobile() {
 
 export default function App() {
     const [settings, setSettings] = useState(loadSettings);
-    const [started, setStarted] = useState(false);
+    // Какой режим запущен: null — главное меню, 'solo' — обычный полёт,
+    // 'duo' — «Дуэль двух пилотов» (вертикальный сплитскрин, два DualShock).
+    const [gameMode, setGameMode] = useState(null);
+    const started = gameMode !== null;
     const [academy, setAcademy] = useState(false);      // детский режим обучения («Академия FPV»)
     const [showInstr, setShowInstr] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
@@ -173,17 +177,17 @@ export default function App() {
     //  Перезапускаем и при смене карты/погоды: движок при своём dispose
     //  сбрасывает ссылки визуализатора.
     useEffect(() => {
-        if (!started) return;
+        if (!started || gameMode !== 'solo') return;
         initGamepadVisualizer(gpInfoRef.current, gpCanvasRef.current);
         // isMobile нужен в зависимостях: при переходе desktop → mobile панель
         // скрывается и refs становятся null, при возврате канвас надо переподключить
-    }, [started, settings.map, settings.weather, isMobile]);
+    }, [started, gameMode, settings.map, settings.weather, isMobile]);
 
     // ── Запуск движка ─────────────────────────────────────────────────────────
     //  Карта и погода пересоздают сцену целиком (движок перезапускается), поэтому
     //  canvas каждый раз новый: второй WebGLRenderer на том же canvas нежелателен.
     useEffect(() => {
-        if (!started) return;
+        if (!started || gameMode !== 'solo') return;
         const host = threeRef.current;
         if (!host) return;
 
@@ -221,12 +225,18 @@ export default function App() {
         };
         // settings.map / settings.weather — чтобы смена карты и погоды в настройках
         // применялась сразу (перезапуск сцены), а не после выхода в меню
-    }, [started, settings.map, settings.weather]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [started, gameMode, settings.map, settings.weather]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // ── Обработчики ──────────────────────────────────────────────────────────
     const handleStart = useCallback(() => {
         tryAudioInit();
-        setStarted(true);
+        setGameMode('solo');
+    }, []);
+
+    /** Отдельная кнопка главного меню: «Дуэль двух пилотов». */
+    const handleStartDuo = useCallback(() => {
+        tryAudioInit();
+        setGameMode('duo');
     }, []);
 
     const handleExit = useCallback(() => {
@@ -234,7 +244,7 @@ export default function App() {
             disposeRef.current();
             disposeRef.current = null;
         }
-        setStarted(false);
+        setGameMode(null);
     }, []);
 
     // ── Детский режим обучения («Академия FPV») ───────────────────────────────
@@ -263,7 +273,7 @@ export default function App() {
                 id="threeCanvas"
                 style={{
                     position: 'fixed', inset: 0,
-                    display: started ? 'block' : 'none',
+                    display: started && gameMode === 'solo' ? 'block' : 'none',
                     zIndex: 1,
                 }}
             />
@@ -275,7 +285,7 @@ export default function App() {
                     position: 'fixed', inset: 0,
                     width: '100%', height: '100%',
                     pointerEvents: 'none',
-                    display: started ? 'block' : 'none',
+                    display: started && gameMode === 'solo' ? 'block' : 'none',
                     zIndex: 11,
                 }}
             />
@@ -287,12 +297,12 @@ export default function App() {
                     position: 'fixed', inset: 0,
                     width: '100%', height: '100%',
                     pointerEvents: 'none',
-                    display: started ? 'block' : 'none',
+                    display: started && gameMode === 'solo' ? 'block' : 'none',
                     zIndex: 10,
                 }}
             />
 
-            {started && !isMobile && (
+            {started && gameMode === 'solo' && !isMobile && (
                 <div className="gamepad-info" style={{
                     position: 'fixed', bottom: 10, left: '50%',
                     transform: 'translateX(-50%)',
@@ -319,6 +329,7 @@ export default function App() {
                     gpConnected={gpConnected}
                     gpLabel={gpLabel}
                     onStart={handleStart}
+                    onStartDuo={handleStartDuo}
                     onStartAcademy={handleStartAcademy}
                     onShowInstr={() => setShowInstr(true)}
                     onShowSettings={() => setShowSettings(true)}
@@ -337,9 +348,13 @@ export default function App() {
                 />
             )}
 
-            {started && isMobile && <TouchControls onExit={handleExit} />}
+            {gameMode === 'duo' && (
+                <DuoRace onExit={handleExit} />
+            )}
 
-            {started && (
+            {started && gameMode === 'solo' && isMobile && <TouchControls onExit={handleExit} />}
+
+            {started && gameMode === 'solo' && (
                 <InGameButtons
                     onShowInstr={() => setShowInstr(true)}
                     onShowSettings={() => setShowSettings(true)}
