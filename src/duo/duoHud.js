@@ -12,6 +12,7 @@ const INK = 'rgba(4,11,20,0.82)';
 const WHITE = '#f5fbff';
 const MUTED = 'rgba(232,244,255,0.62)';
 const DIM = 'rgba(232,244,255,0.38)';
+const GREEN = '#7dffae';
 
 function rr(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
@@ -115,13 +116,13 @@ function drawPlayerHud(ctx, vp, player, index, state) {
     ctx.fillStyle = color;
     ctx.fillText(`ИГРОК ${index + 1}`, cardX + 16, cardY + 21);
 
-    // Мини-подпись справа: место после финиша либо номер вида.
+    // Мини-подпись справа: место после финиша либо напоминание, что урон отключён.
     ctx.textAlign = 'right';
     setFont(ctx, 9, 600);
-    ctx.fillStyle = DIM;
+    ctx.fillStyle = player.finished ? DIM : GREEN;
     const rightTag = player.finished
         ? (player.rank === 1 ? '1-Е МЕСТО' : '2-Е МЕСТО')
-        : `ВИД ${index + 1}`;
+        : 'БЕЗ УРОНА';
     ctx.fillText(rightTag, cardX + cardW - 12, cardY + 21);
 
     const shownTime = player.finished ? player.finishTimeMs : player.timerMs;

@@ -86,6 +86,23 @@ export const DRONE_CLASSES = {
 
 export const DEFAULT_DRONE_CLASS = 'freestyle_5';
 
+/**
+ * Упрощённый полёт для детской дуэли: один стик задаёт движение по горизонтали,
+ * второй — высоту. Дрон не кренится и не рыскает вручную, а сразу набирает
+ * нужную скорость и сам возвращается в висение, когда стики отпущены.
+ */
+export const SIMPLE_FLIGHT = Object.freeze({
+    maxForwardSpeed: 16,
+    maxBackwardSpeed: 7,
+    maxStrafeSpeed: 11,
+    maxLiftSpeed: 6,
+    maxAltitude: 17,
+    minAltitude: 1.15,
+    response: 11,
+    pitchTilt: 0.24,
+    bankTilt: 0.32,
+});
+
 export let sharedWorld = null;
 export let groundMaterial = null;
 
@@ -114,10 +131,13 @@ class PIDIntegrator {
 // ══════════════════════════════════════════════════════════════════════
 
 export class DronePhysics {
-    constructor({ onCrash, onLand, scene } = {}) {
+    constructor({ onCrash, onLand, scene, invulnerable = false } = {}) {
         this._onCrash = onCrash || (() => { });
         this._onLand = onLand || (() => { });
         this._scene = scene || null;
+        // В детской дуэли повреждения отключены: удары не отнимают здоровье,
+        // не ломают винты и не приводят к крашу. В обычном полёте — false.
+        this.invulnerable = Boolean(invulnerable);
 
         this.quaternion = new THREE.Quaternion();
         this._qDelta = new THREE.Quaternion();
@@ -350,7 +370,7 @@ export class DronePhysics {
                 ? Math.abs(this.velocity.y)
                 : Math.hypot(this.velocity.x, this.velocity.z);
 
-            if (impactSpeed > 2 && !this.turtleMode) {
+            if (!this.invulnerable && impactSpeed > 2 && !this.turtleMode) {
                 this.health -= impactSpeed * 0.55;
                 this._onCrash();
                 if (impactSpeed > 3.5) {
@@ -371,7 +391,7 @@ export class DronePhysics {
             }
         }
 
-        if (this.health <= 0 && !this.isCrashed) {
+        if (!this.invulnerable && this.health <= 0 && !this.isCrashed) {
             this._triggerCrash();
         }
     }
@@ -658,6 +678,7 @@ export class DronePhysics {
         if (config.droneMode) this.flightMode = config.droneMode;
         if (config.physicsMode) this.physicsMode = config.physicsMode; // Обновляем режим извне
         if (typeof config.groundFriction === 'number') this.groundFriction = config.groundFriction;
+        if (typeof config.invulnerable === 'boolean') this.invulnerable = config.invulnerable;
 
         if (this.isCrashed && !this.turtleMode) {
             this.velocity.y -= 42 * dt;
@@ -733,7 +754,7 @@ export class DronePhysics {
 
         if (this.position.y < 0.1) {
             this.position.y = 0.1;
-            if (this.velocity.y < -4 && !this.isCrashed) {
+            if (!this.invulnerable && this.velocity.y < -4 && !this.isCrashed) {
                 const dmg = Math.abs(this.velocity.y) * 1.6;
                 this.health -= dmg;
                 if (this.health <= 0) {
@@ -756,27 +777,101 @@ export class DronePhysics {
         this._resolveSceneColliders(prevY, dt);
 
         // ── Батарея ───────────────────────────────────────────────────
-        // Простой жрёт совсем чуть-чуть (хватит на ~30 минут простоя)
-        const idleDrain = 0.05 * dt;
+        // В неуязвимом детском режиме заряд не расходуется и не может уронить дрон.
+        if (!this.invulnerable) {
+            // Простой жрёт совсем чуть-чуть (хватит на ~30 минут простоя)
+            const idleDrain = 0.05 * dt;
 
-        // Моторы жрут больше (хватит на ~10-15 минут полёта в зависимости от газа)
-        // Коэффициент (1300 / cls.batteryCapacity) делает так, что 
-        // TinyWhoop с батареей 250mAh садится так же, как Freestyle 5" с 1300mAh
-        const motorDrain = input.throttle * dt * (1300 / cls.batteryCapacity) * 0.10;
+            // Моторы жрут больше (хватит на ~10-15 минут полёта в зависимости от газа)
+            // Коэффициент (1300 / cls.batteryCapacity) делает так, что
+            // TinyWhoop с батареей 250mAh садится так же, как Freestyle 5" с 1300mAh
+            const motorDrain = input.throttle * dt * (1300 / cls.batteryCapacity) * 0.10;
 
-        this.battery = Math.max(0, this.battery - (idleDrain + motorDrain));
+            this.battery = Math.max(0, this.battery - (idleDrain + motorDrain));
 
-        // Если батарея села — дрон камнем падает вниз
-        if (this.battery === 0 && !this.isCrashed) {
-            this.isCrashed = true;
-            this.health = 0;
-            this.angularVelocity.set(0, 0, 0);
-            altHoldTarget = null;
+            // Если батарея села — дрон камнем падает вниз
+            if (this.battery === 0 && !this.isCrashed) {
+                this.isCrashed = true;
+                this.health = 0;
+                this.angularVelocity.set(0, 0, 0);
+                altHoldTarget = null;
+            }
         }
 
         this._syncBody();
 
         return altHoldTarget;
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    // УПРОЩЁННЫЙ ПОЛЁТ ДЛЯ ДЕТСКОЙ ДУЭЛИ
+    // ══════════════════════════════════════════════════════════════════
+
+    /**
+     * Отзывчивое «ковровое» управление без ручного газа, тангажа, крена и
+     * рысканья: дрон всегда смотрит вдоль трассы (+Z), сам держит высоту и
+     * сразу набирает нужную скорость.
+     *
+     * @param {number} dt
+     * @param {{advance?: number, strafe?: number, lift?: number}} input
+     *        advance > 0 — вперёд, strafe > 0 — вправо по экрану, lift > 0 — вверх;
+     *        каждое значение в диапазоне [-1..1].
+     * @param {Array} colliders — препятствия в формате resolveCollisions().
+     */
+    updateAssistedFlight(dt, input = {}, colliders = []) {
+        if (!(dt > 0)) return;
+        const cfg = SIMPLE_FLIGHT;
+        const clamp1 = v => THREE.MathUtils.clamp(Number(v) || 0, -1, 1);
+        const advance = clamp1(input.advance);
+        const strafe = clamp1(input.strafe);
+        const lift = clamp1(input.lift);
+
+        // Взгляд камеры направлен в +Z, поэтому «вправо по экрану» — это -X.
+        const targetVx = -strafe * cfg.maxStrafeSpeed;
+        const targetVz = advance >= 0
+            ? advance * cfg.maxForwardSpeed
+            : advance * cfg.maxBackwardSpeed;
+        let targetVy = lift * cfg.maxLiftSpeed;
+
+        // У потолка подъём мягко гаснет: сквозь верх стен-ограничителей не улететь.
+        if (this.position.y >= cfg.maxAltitude && targetVy > 0) targetVy = 0;
+        const hardCeiling = cfg.maxAltitude + 0.6;
+        if (this.position.y > hardCeiling) targetVy = Math.min(targetVy, -cfg.maxLiftSpeed * 0.5);
+
+        // Скорость догоняет цель за ~0.3 с, но первые 0.1 с уже дают заметное
+        // движение; при отпущенных стиках дрон так же быстро останавливается.
+        const k = 1 - Math.exp(-cfg.response * dt);
+        this.velocity.x += (targetVx - this.velocity.x) * k;
+        this.velocity.y += (targetVy - this.velocity.y) * k;
+        this.velocity.z += (targetVz - this.velocity.z) * k;
+
+        // Небольшой визуальный наклон в сторону движения. Курс всегда +Z
+        // (yaw = π), поэтому управлять рысканьем не нужно — камера стабильна.
+        const pitch = -clamp1(this.velocity.z / cfg.maxForwardSpeed) * cfg.pitchTilt;
+        const bank = clamp1(this.velocity.x / cfg.maxStrafeSpeed) * cfg.bankTilt;
+        this._eulerLocal.set(pitch, Math.PI, bank, 'YXZ');
+        this.quaternion.setFromEuler(this._eulerLocal);
+        this._updateWorldVectors();
+
+        this.position.addScaledVector(this.velocity, dt);
+
+        // Мягкие пол/потолок: в детской дуэли удар о землю не отнимает здоровье.
+        if (this.position.y < cfg.minAltitude) {
+            this.position.y = cfg.minAltitude;
+            if (this.velocity.y < 0) this.velocity.y = 0;
+        }
+        if (this.position.y > hardCeiling) {
+            this.position.y = hardCeiling;
+            if (this.velocity.y > 0) this.velocity.y = 0;
+        }
+
+        this.resolveCollisions(colliders);
+        if (this.invulnerable) {
+            this.health = 100;
+            this.battery = 100;
+            this.propDamage = [0, 0, 0, 0];
+        }
+        this._syncBody();
     }
 
     // ── Телеметрия ────────────────────────────────────────────────────

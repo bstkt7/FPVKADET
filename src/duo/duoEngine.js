@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DronePhysics, DRONE_CLASSES } from '../physics.js';
+import { DronePhysics } from '../physics.js';
 import { makeTextSprite } from '../environment/textSprite.js';
 import { playCheckpoint, playCrash, updateAudio, disposeAudio, tryAudioInit } from '../audio.js';
 import { buildDuoTrack } from './duoTrack.js';
@@ -42,7 +42,6 @@ const COUNTDOWN_SECONDS = 3.0;
 const RESPAWN_DELAY_MS = 1600;
 const FINISH_GRACE_MS = 12000;
 const CAMERA_COLLISION_PAD = 0.3;
-const FREESTYLE_PID = DRONE_CLASSES.freestyle_5.defaultPID;
 
 // ── Модель гоночного дрона (лёгкая, без асинхронной загрузки GLTF) ────────────
 function createRacerVisual(colorHex) {
@@ -242,16 +241,6 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
     let viewHeight = 1;
     let hudDpr = 1;
 
-    const physicsConfig = {
-        droneClass: 'freestyle_5',
-        droneMode: 'angle',
-        physicsMode: config.arcadeMode ? 'arcade' : 'realistic',
-        invertPitch: false,
-        weather: 'clear',
-        groundFriction: 5,
-        pid: FREESTYLE_PID,
-    };
-
     const _delta = new THREE.Vector3();
     const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -262,11 +251,10 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             onCrash: () => { if (player && !player.crashed) playCrash(); },
             onLand: () => {},
             scene,
+            // Детская дуэль: удары не отнимают здоровье, не ломают винты и
+            // не приводят к крашу. Управление — упрощённое (updateAssistedFlight).
+            invulnerable: true,
         });
-        drone.droneClass = 'freestyle_5';
-        drone.flightMode = 'angle';
-        drone.physicsMode = physicsConfig.physicsMode;
-        drone.groundFriction = 5;
 
         const visual = createRacerVisual(index === 0 ? 0x2de2ff : 0xffb44a);
         scene.add(visual.root);
@@ -293,7 +281,6 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             resetCooldown: 0,
             lastRespawn: { ...DUO_START_GRID[index], yaw: DUO_FORWARD_YAW },
             prevPosition: new THREE.Vector3(),
-            altHold: null,
             camPos: new THREE.Vector3(),
             camLook: new THREE.Vector3(),
             camPivot: new THREE.Vector3(),
@@ -362,12 +349,6 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
 
     function resetPlayerAt(player, pos, yaw = DUO_FORWARD_YAW) {
         player.drone.resetAt(pos, new THREE.Euler(0, yaw, 0, 'YXZ'));
-        // resetAt() в физике не обнуляет цель удержания высоты от прошлого
-        // полёта — после возврата на старт дрон мог бы «вспомнить» старую
-        // высоту. Для нового места старта цель всегда начинается с нуля.
-        player.drone._altHoldTarget = null;
-        player.drone._altHoldSmoothT = 0;
-        player.altHold = null;
         player.prevPosition.copy(player.drone.position);
         player.crashed = false;
         player.respawnRemainingMs = 0;
@@ -522,18 +503,11 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
 
         const flying = phase === 'racing' && !player.finished && slot.connected;
         const pad = flying ? slot : DUO_NEUTRAL_INPUT;
-        const physicsInput = {
-            yawInput: pad.yaw,
-            pitchInput: pad.pitch,
-            rollInput: -pad.roll,
-            throttle: pad.throttle,
-            gamepadConnected: flying,
-        };
 
         player.prevPosition.copy(player.drone.position);
-        player.altHold = player.drone.update(
-            dt, physicsInput, physicsConfig, colliders, player.altHold,
-        );
+        // Простое и отзывчивое управление: левый стик — вперёд/назад и вбок,
+        // правый стик ↕ — выше/ниже. Дрон сам держит курс и высоту, повреждений нет.
+        player.drone.updateAssistedFlight(dt, pad, colliders);
 
         if (phase === 'racing' && !player.finished) {
             // Пересечение следующих ворот (только по порядку и только вперёд).
@@ -780,21 +754,20 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
         for (const player of players) updateCamera(player, dt);
         updateVisualsAndMarkers(dt);
 
-        // Один общий звук мотора: громкость/тон по средней тяге обоих пилотов.
+        // Один общий звук мотора: громкость/тон по активности обоих пилотов.
+        // Повреждений в дуэли нет, поэтому сигнал «дрон ранен» всегда false.
         let throttleSum = 0;
-        let manualSum = 0;
-        let damaged = false;
+        let activitySum = 0;
         for (const player of players) {
             const slot = input.slots[player.index];
             if (phase === 'racing' && slot.connected && !player.finished) {
                 throttleSum += slot.throttle;
-                manualSum += Math.abs(slot.pitch) + Math.abs(slot.roll) + Math.abs(slot.yaw);
+                activitySum += Math.abs(slot.advance) + Math.abs(slot.strafe) + Math.abs(slot.lift);
             } else {
                 throttleSum += 0.15;
             }
-            if (player.drone.health < 40) damaged = true;
         }
-        updateAudio(throttleSum / 2, manualSum, damaged);
+        updateAudio(throttleSum / 2, activitySum, false);
 
         renderFrame();
         if (hudFrame % profile.hudInterval === 0) drawHud();
@@ -832,6 +805,9 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
                     vel: p.drone.velocity.toArray(),
                     yaw: p.drone.rotation.y,
                     health: p.drone.health,
+                    battery: p.drone.battery,
+                    propDamage: [...p.drone.propDamage],
+                    invulnerable: p.drone.invulnerable,
                     crashed: p.drone.isCrashed,
                     next: p.nextCheckpointIndex,
                     finished: p.finished,
@@ -854,10 +830,7 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
                 new THREE.Euler(0, patch.yaw ?? DUO_FORWARD_YAW, 0, 'YXZ'),
             );
             p.drone.velocity.set(patch.vx ?? 0, patch.vy ?? 0, patch.vz ?? 0);
-            p.drone._altHoldTarget = null;
-            p.drone._altHoldSmoothT = 0;
             p.prevPosition.copy(p.drone.position);
-            p.altHold = null;
             p.crashed = false;
             p.respawnRemainingMs = 0;
             if (typeof patch.nextCheckpoint === 'number') {

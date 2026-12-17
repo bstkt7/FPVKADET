@@ -7,13 +7,17 @@
 //    • DualShock 4/5 в Chrome/Edge отдаются в стандартном mapping:
 //      axes[0..3] = LX, LY, RX, RY, Options = buttons[9], R3 = buttons[11].
 //
-//  Раскладка Mode 2 (как в основном симуляторе):
-//    левый стик ↔  — рысканье, левый стик ↕ — газ;
-//    правый стик ↔ — крен, правый стик ↕ — тангаж (вверх = нос вниз).
+//  Упрощённая детская раскладка (не Mode 2 — газ, тангаж, крен и рысканье
+//  дрон стабилизирует сам):
+//    левый стик ↕  — вперёд / назад;
+//    левый стик ↔  — влево / вправо;
+//    правый стик ↕ — выше / ниже (горизонталь правого стика не используется).
 // ══════════════════════════════════════════════════════════════════════════════
 
 export const DUO_PLAYER_COLORS = Object.freeze(['#2de2ff', '#ffb44a']);
-export const DUO_NEUTRAL_INPUT = Object.freeze({ roll: 0, pitch: 0, yaw: 0, throttle: 0.5 });
+export const DUO_NEUTRAL_INPUT = Object.freeze({
+    advance: 0, strafe: 0, lift: 0, throttle: 0.24,
+});
 
 function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
@@ -28,8 +32,10 @@ function expo(v, amount = 0.35) {
     return v * (amount * v * v + (1 - amount));
 }
 
-function stick(v, zone = 0.1) {
-    return clamp(expo(deadzone(clamp(v, -1, 1), zone)), -1, 1);
+function stick(v, zone = 0.08) {
+    // Небольшая экспонента около центра — проще целиться в окна и кольца,
+    // но край стика по-прежнему даёт полную скорость без «вязкости».
+    return clamp(expo(deadzone(clamp(v, -1, 1), zone), 0.18), -1, 1);
 }
 
 /** Тип подключённого контроллера по его id (Chromium отдаёт id в нижнем регистре). */
@@ -61,24 +67,26 @@ export function controllerDisplayName(id = '') {
 }
 
 /**
- * Преобразовать стандартные оси геймпада в управление дроном.
+ * Преобразовать стандартные оси геймпада в УПРОЩЁННОЕ управление дуэли.
+ * advance — вперёд/назад, strafe — влево/вправо, lift — вверх/вниз.
+ * throttle здесь не управляет тягой (дрон держит высоту сам), а только
+ * задаёт обороты винтов для звука и анимации.
  * Чистая функция — удобно проверять и переиспользовать.
  */
 export function mapStandardAxes(axes = []) {
     const lx = Number(axes[0]) || 0;
     const ly = Number(axes[1]) || 0;
-    const rx = Number(axes[2]) || 0;
     const ry = Number(axes[3]) || 0;
 
-    // Газ: центр = 50 % (висение в Angle), вверх — больше, вниз — меньше.
-    // expo смягчает отклик около центра, чтобы детям было проще удерживать высоту.
-    const throttleStick = expo(deadzone(clamp(-ly, -1, 1), 0.08), 0.35);
+    const advance = -stick(ly) || 0;
+    const strafe = stick(lx);
+    const lift = -stick(ry) || 0;
+    const activity = Math.min(1, Math.max(Math.abs(advance), Math.abs(strafe), Math.abs(lift)));
     return {
-        yaw: stick(lx, 0.1),
-        throttle: clamp(0.5 + 0.5 * throttleStick, 0, 1),
-        roll: stick(rx, 0.1),
-        // Правый стик вверх (ry < 0) — нос вниз, вперёд. Знак как в engine.js.
-        pitch: -stick(ry, 0.1),
+        advance,
+        strafe,
+        lift,
+        throttle: 0.24 + 0.66 * activity,
     };
 }
 
@@ -96,10 +104,10 @@ function emptySlot() {
         family: 'generic',
         displayName: '',
         isDualShock: false,
-        roll: 0,
-        pitch: 0,
-        yaw: 0,
-        throttle: 0.5,
+        advance: 0,
+        strafe: 0,
+        lift: 0,
+        throttle: 0.24,
         resetPressed: false,
         _prevReset: false,
         _prevCross: false,
@@ -151,7 +159,8 @@ export function createDuoInputManager({ getGamepads } = {}) {
             }
         }
 
-        const smooth = 1 - Math.exp(-Math.max(0, dt) * 20);
+        // Быстрое, но не рваное сглаживание сырых осей: ~35 мс до 95 % отклика.
+        const smooth = 1 - Math.exp(-Math.max(0, dt) * 28);
         const crossEdges = [false, false];
 
         for (let s = 0; s < 2; s++) {
@@ -164,10 +173,10 @@ export function createDuoInputManager({ getGamepads } = {}) {
                 slot.family = 'generic';
                 slot.displayName = '';
                 slot.isDualShock = false;
-                slot.roll += (0 - slot.roll) * smooth;
-                slot.pitch += (0 - slot.pitch) * smooth;
-                slot.yaw += (0 - slot.yaw) * smooth;
-                slot.throttle += (0.5 - slot.throttle) * smooth;
+                slot.advance += (0 - slot.advance) * smooth;
+                slot.strafe += (0 - slot.strafe) * smooth;
+                slot.lift += (0 - slot.lift) * smooth;
+                slot.throttle += (0.24 - slot.throttle) * smooth;
                 slot.resetPressed = false;
                 slot._prevReset = false;
                 slot._prevCross = false;
@@ -175,9 +184,9 @@ export function createDuoInputManager({ getGamepads } = {}) {
             }
 
             const target = mapStandardAxes(gp.axes || []);
-            slot.roll += (target.roll - slot.roll) * smooth;
-            slot.pitch += (target.pitch - slot.pitch) * smooth;
-            slot.yaw += (target.yaw - slot.yaw) * smooth;
+            slot.advance += (target.advance - slot.advance) * smooth;
+            slot.strafe += (target.strafe - slot.strafe) * smooth;
+            slot.lift += (target.lift - slot.lift) * smooth;
             slot.throttle += (target.throttle - slot.throttle) * smooth;
 
             slot.connected = true;
@@ -222,6 +231,9 @@ export function createDuoInputManager({ getGamepads } = {}) {
             family: slot.family,
             isDualShock: slot.isDualShock,
             padIndex: slot.index,
+            advance: Math.round(slot.advance * 1000) / 1000,
+            strafe: Math.round(slot.strafe * 1000) / 1000,
+            lift: Math.round(slot.lift * 1000) / 1000,
             color: DUO_PLAYER_COLORS[i],
         }));
     }

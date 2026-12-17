@@ -490,13 +490,15 @@ export function DuoRace({ onExit }) {
                         <h1 className="duo-title">ДУЭЛЬ ДВУХ ПИЛОТОВ</h1>
                         <p className="duo-sub">
                             Длинная трасса с кольцами, окнами и стенами-змейкой. Два ребёнка,
-                            два DualShock и два вида от третьего лица — кто первым пролетит все 15 ворот?
+                            два DualShock и два вида от третьего лица. Управление простое и отзывчивое,
+                            повреждений нет — кто первым пролетит все 15 ворот?
                         </p>
                         <div className="duo-facts">
                             <span className="duo-fact">15 ВОРОТ</span>
                             <span className="duo-fact">8 КОЛЕЦ</span>
                             <span className="duo-fact">ОКНА И СТЕНЫ</span>
-                            <span className="duo-fact">СТЕНЫ-ОГРАНИЧИТЕЛИ ПО БОКАМ</span>
+                            <span className="duo-fact">ПРОСТОЕ УПРАВЛЕНИЕ</span>
+                            <span className="duo-fact">БЕЗ ПОВРЕЖДЕНИЙ</span>
                             <span className="duo-fact">ВИД ОТ 3-ГО ЛИЦА</span>
                         </div>
 
@@ -508,15 +510,15 @@ export function DuoRace({ onExit }) {
                         <div className="duo-help">
                             <div className="duo-help-item">
                                 <div className="duo-help-key">ЛЕВЫЙ СТИК</div>
-                                <div className="duo-help-text">Вверх / вниз — газ и высота. Влево / вправо — поворот.</div>
+                                <div className="duo-help-text">Вверх / вниз — вперёд и назад. Влево / вправо — вбок.</div>
                             </div>
                             <div className="duo-help-item">
                                 <div className="duo-help-key">ПРАВЫЙ СТИК</div>
-                                <div className="duo-help-text">Вверх / вниз — лететь вперёд или тормозить. Влево / вправо — крен.</div>
+                                <div className="duo-help-text">Вверх / вниз — выше или ниже. В центре дрон сам держит высоту.</div>
                             </div>
                             <div className="duo-help-item">
                                 <div className="duo-help-key">OPTIONS / R3</div>
-                                <div className="duo-help-text">Вернуть свой дрон к последним пройденным воротам. Автовозврат после краша — тоже есть.</div>
+                                <div className="duo-help-text">Вернуть дрон к последним воротам. Дрон не ломается: повреждения отключены.</div>
                             </div>
                         </div>
 
