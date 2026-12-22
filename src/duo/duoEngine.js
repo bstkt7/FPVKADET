@@ -4,7 +4,7 @@ import { makeTextSprite } from '../environment/textSprite.js';
 import { playCheckpoint, playCrash, updateAudio, disposeAudio, tryAudioInit } from '../audio.js';
 import { buildDuoTrack } from './duoTrack.js';
 import {
-    DUO_TRACK, DUO_CHECKPOINTS, DUO_START_GRID, DUO_FORWARD_YAW, checkpointCrossing,
+    getDuoCourse, getDuoDifficulty, checkpointCrossing,
 } from './duoCourse.js';
 import {
     createDuoInputManager, DUO_NEUTRAL_INPUT, DUO_PLAYER_COLORS,
@@ -40,8 +40,9 @@ const CAMERA_PROFILES = {
 
 const COUNTDOWN_SECONDS = 3.0;
 const RESPAWN_DELAY_MS = 1600;
-const FINISH_GRACE_MS = 12000;
 const CAMERA_COLLISION_PAD = 0.3;
+const ROLL_DURATION_SEC = 0.62;
+const ALIGN_LOCK_SEC = 0.28;
 
 // ── Модель гоночного дрона (лёгкая, без асинхронной загрузки GLTF) ────────────
 function createRacerVisual(colorHex) {
@@ -174,12 +175,18 @@ function createTargetMarker(playerIndex) {
 function raySlab(origin, delta, c, pad) {
     let tMin = 0;
     let tMax = 1;
+    // Переводим луч в локальные оси повёрнутого коллайдера (участки трассы
+    // могут быть повёрнуты на 90° и более).
+    const rot = c.rotY || 0;
+    const cos = Math.cos(rot), sin = Math.sin(rot);
+    const wx = origin.x - c.cx;
+    const wz = origin.z - c.cz;
     const axes = [
-        ['x', c.cx, c.hw], ['y', c.cy, c.hh], ['z', c.cz, c.hd],
+        [cos * wx - sin * wz, cos * delta.x - sin * delta.z, c.hw],
+        [origin.y - c.cy, delta.y, c.hh],
+        [sin * wx + cos * wz, sin * delta.x + cos * delta.z, c.hd],
     ];
-    for (const [axis, center, half] of axes) {
-        const o = origin[axis] - center;
-        const d = delta[axis];
+    for (const [o, d, half] of axes) {
         const h = half + pad;
         if (Math.abs(d) < 1e-9) {
             if (o < -h || o > h) return null;
@@ -204,6 +211,8 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
 
     const quality = QUALITY_PROFILES[config.quality] ? config.quality : 'medium';
     const profile = QUALITY_PROFILES[quality];
+    const course = getDuoCourse(config.trackId);
+    const difficulty = getDuoDifficulty(config.difficultyId);
     let renderer;
     try {
         renderer = new THREE.WebGLRenderer({
@@ -219,7 +228,7 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
 
     const scene = new THREE.Scene();
     const colliders = [];
-    const track = buildDuoTrack(scene, colliders, { quality });
+    const track = buildDuoTrack(scene, colliders, { quality, course });
     const input = createDuoInputManager();
     const hudCtx = hudCanvas ? hudCanvas.getContext('2d') : null;
 
@@ -279,7 +288,10 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             crashed: false,
             respawnRemainingMs: 0,
             resetCooldown: 0,
-            lastRespawn: { ...DUO_START_GRID[index], yaw: DUO_FORWARD_YAW },
+            rollActive: false,
+            rollElapsed: 0,
+            alignLockRemaining: 0,
+            lastRespawn: { ...course.startGrid[index] },
             prevPosition: new THREE.Vector3(),
             camPos: new THREE.Vector3(),
             camLook: new THREE.Vector3(),
@@ -347,20 +359,23 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
         player.camera.lookAt(player.camLook);
     }
 
-    function resetPlayerAt(player, pos, yaw = DUO_FORWARD_YAW) {
+    function resetPlayerAt(player, pos, yaw = course.startYaw) {
         player.drone.resetAt(pos, new THREE.Euler(0, yaw, 0, 'YXZ'));
         player.prevPosition.copy(player.drone.position);
         player.crashed = false;
         player.respawnRemainingMs = 0;
         player.resetCooldown = 0;
+        player.rollActive = false;
+        player.rollElapsed = 0;
+        player.alignLockRemaining = 0;
         player.camReady = false;
         syncVisual(player);
         updateCamera(player, 0, true);
     }
 
     function respawnPlayer(player) {
-        const rp = player.lastRespawn || { ...DUO_START_GRID[player.index], yaw: DUO_FORWARD_YAW };
-        resetPlayerAt(player, rp, rp.yaw ?? DUO_FORWARD_YAW);
+        const rp = player.lastRespawn || { ...course.startGrid[player.index] };
+        resetPlayerAt(player, rp, rp.yaw ?? course.startYaw);
     }
 
     function refreshMarker(player) {
@@ -368,7 +383,7 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             player.marker.visible = false;
             return;
         }
-        const cp = DUO_CHECKPOINTS[player.nextCheckpointIndex];
+        const cp = course.checkpoints[player.nextCheckpointIndex];
         if (!cp) {
             player.marker.visible = false;
             return;
@@ -384,8 +399,8 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             player.finished = false;
             player.finishTimeMs = null;
             player.rank = null;
-            player.lastRespawn = { ...DUO_START_GRID[i], yaw: DUO_FORWARD_YAW };
-            resetPlayerAt(player, DUO_START_GRID[i], DUO_FORWARD_YAW);
+            player.lastRespawn = { ...course.startGrid[i] };
+            resetPlayerAt(player, course.startGrid[i], course.startYaw);
             refreshMarker(player);
         });
     }
@@ -434,12 +449,12 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
         if (cp.kind === 'finish') {
             player.finished = true;
             player.finishTimeMs = Math.round(player.timerMs);
-            player.nextCheckpointIndex = DUO_CHECKPOINTS.length;
+            player.nextCheckpointIndex = course.checkpoints.length;
             player.marker.visible = false;
             if (winner === null) {
                 winner = player.index;
                 player.rank = 1;
-                finishGraceRemaining = FINISH_GRACE_MS;
+                finishGraceRemaining = difficulty.finishGraceMs;
                 announcement = {
                     text: `ФИНИШ! ИГРОК ${player.index + 1} ПОБЕДИЛ`,
                     color: DUO_PLAYER_COLORS[player.index],
@@ -492,35 +507,80 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
     // ── Один кадр симуляции ───────────────────────────────────────────────────
     function updatePlayer(player, dt, dtMs) {
         const slot = input.slots[player.index];
+        const racingNow = phase === 'racing' && !player.finished;
 
-        if (phase === 'racing' && !player.finished) {
+        if (racingNow) {
             if (player.resetCooldown > 0) player.resetCooldown = Math.max(0, player.resetCooldown - dt);
             if (slot.resetPressed && player.resetCooldown <= 0) {
                 respawnPlayer(player);
                 player.resetCooldown = 0.7;
             }
+
+            // L1: мгновенно погасить инерцию, выровнять дрон и дать ему
+            // зависнуть на месте. Короткая пауза не даёт стикам сразу
+            // разогнать его снова, пока ребёнок не отпустит их.
+            if (slot.alignPressed) {
+                player.drone.velocity.set(0, 0, 0);
+                player.drone.angularVelocity.set(0, 0, 0);
+                player.rollActive = false;
+                player.rollElapsed = 0;
+                player.alignLockRemaining = ALIGN_LOCK_SEC;
+            }
+
+            // R1: запустить полный оборот вокруг продольной оси.
+            if (slot.rollPressed && !player.rollActive && player.alignLockRemaining <= 0) {
+                player.rollActive = true;
+                player.rollElapsed = 0;
+            }
         }
 
-        const flying = phase === 'racing' && !player.finished && slot.connected;
-        const pad = flying ? slot : DUO_NEUTRAL_INPUT;
+        if (player.alignLockRemaining > 0) {
+            player.alignLockRemaining = Math.max(0, player.alignLockRemaining - dt);
+        }
+
+        const flying = racingNow && slot.connected;
+        let pad = flying ? slot : DUO_NEUTRAL_INPUT;
+        if (player.alignLockRemaining > 0) pad = DUO_NEUTRAL_INPUT;
+
+        // R1: плавный полный оборот 360° вокруг продольной оси. Позиция,
+        // скорость и курс не меняются, поэтому трюк можно делать прямо в полёте.
+        let rollAngle = 0;
+        if (player.rollActive) {
+            player.rollElapsed += dt;
+            const progress = Math.min(1, player.rollElapsed / ROLL_DURATION_SEC);
+            const eased = progress * progress * (3 - 2 * progress);
+            rollAngle = eased * Math.PI * 2;
+            if (progress >= 1) {
+                player.rollActive = false;
+                player.rollElapsed = 0;
+                rollAngle = 0; // 2π ≡ 0: в конце оборота дрон снова ровный
+            }
+        }
 
         player.prevPosition.copy(player.drone.position);
         // Простое и отзывчивое управление: левый стик — вперёд/назад и вбок,
-        // правый стик ↕ — выше/ниже. Дрон сам держит курс и высоту, повреждений нет.
-        player.drone.updateAssistedFlight(dt, pad, colliders);
+        // правый стик ↕ — выше/ниже. Курс и высота следуют за трассой, а на
+        // поворотах камера и оси управления плавно поворачиваются вместе с ней.
+        const nearest = course.nearestOnCenterline(player.drone.position.x, player.drone.position.z);
+        const headingYaw = course.yawAtS(nearest.s);
+        player.trackS = nearest.s;
+        player.headingYaw = headingYaw;
+        player.drone.updateAssistedFlight(dt, {
+            advance: pad.advance, strafe: pad.strafe, lift: pad.lift, roll: rollAngle, headingYaw,
+        }, colliders, difficulty.speedScale);
 
-        if (phase === 'racing' && !player.finished) {
-            // Пересечение следующих ворот (только по порядку и только вперёд).
-            const cp = DUO_CHECKPOINTS[player.nextCheckpointIndex];
+        if (racingNow) {
+            // Пересечение следующих ворот: только по порядку, но в любом
+            // направлении — залететь в кольцо или окно можно и задом.
+            const cp = course.checkpoints[player.nextCheckpointIndex];
             if (cp) {
-                const hit = checkpointCrossing(cp, player.prevPosition, player.drone.position);
+                const hit = checkpointCrossing(cp, player.prevPosition, player.drone.position, difficulty.gateTolerance);
                 if (hit) onCrossCheckpoint(player, cp);
             }
 
             if (!player.finished) {
                 const p = player.drone.position;
-                const outOfBounds = p.y < -2.5 || p.z < DUO_TRACK.backZ - 3 ||
-                    p.z > DUO_TRACK.endZ + 4 || Math.abs(p.x) > DUO_TRACK.halfWidth + 4;
+                const outOfBounds = course.isOutOfBounds(p);
 
                 if (outOfBounds) {
                     respawnPlayer(player);
@@ -552,7 +612,7 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
                 for (const prop of player.visual.props) prop.group.rotation.y += prop.dir * rpm;
             }
             if (player.marker.visible && !player.finished) {
-                const baseY = DUO_CHECKPOINTS[player.nextCheckpointIndex]?.marker.y ?? 8;
+                const baseY = course.checkpoints[player.nextCheckpointIndex]?.marker.y ?? 8;
                 player.marker.position.y = baseY + Math.sin(t * 3.2 + player.index * 1.7) * 0.2;
             }
         }
@@ -572,24 +632,16 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             announcement: announcement && announcement.remaining > 0 ? announcement : null,
             players: players.map((player, i) => {
                 const slot = input.slots[i];
-                const cp = DUO_CHECKPOINTS[player.nextCheckpointIndex];
+                const cp = course.checkpoints[player.nextCheckpointIndex];
                 let distance = 0;
                 let nextLabel = null;
                 if (cp && !player.finished) {
                     nextLabel = cp.label;
-                    if (cp.kind === 'ring') {
-                        distance = Math.hypot(
-                            cp.x - player.drone.position.x,
-                            cp.y - player.drone.position.y,
-                            cp.z - player.drone.position.z,
-                        );
-                    } else {
-                        distance = Math.hypot(
-                            cp.marker.x - player.drone.position.x,
-                            (cp.kind === 'finish' ? 4.5 : cp.marker.y - 3) - player.drone.position.y,
-                            cp.z - player.drone.position.z,
-                        );
-                    }
+                    distance = Math.hypot(
+                        cp.focus.x - player.drone.position.x,
+                        cp.focus.y - player.drone.position.y,
+                        cp.focus.z - player.drone.position.z,
+                    );
                 }
                 return {
                     connected: slot.connected,
@@ -598,8 +650,8 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
                     finishTimeMs: player.finishTimeMs,
                     finished: player.finished,
                     rank: player.rank,
-                    checkpointTotal: DUO_CHECKPOINTS.length,
-                    nextCheckpointIndex: Math.min(player.nextCheckpointIndex, DUO_CHECKPOINTS.length),
+                    checkpointTotal: course.checkpoints.length,
+                    nextCheckpointIndex: Math.min(player.nextCheckpointIndex, course.checkpoints.length),
                     nextLabel,
                     distanceToNext: distance,
                     speedKmh: player.drone.velocity.length() * 3.6,
@@ -615,8 +667,16 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
         return {
             phase,
             layout,
-            courseName: DUO_TRACK.name,
-            checkpointTotal: DUO_CHECKPOINTS.length,
+            trackId: course.id,
+            trackName: course.name,
+            trackShortName: course.shortName,
+            courseName: course.name,
+            difficultyId: difficulty.id,
+            difficultyLabel: difficulty.label,
+            difficultyHint: difficulty.hint,
+            lengthM: course.lengthM,
+            turns: course.summary.turns,
+            checkpointTotal: course.checkpoints.length,
             countdownRemaining: Math.max(0, countdownRemaining),
             startBannerRemaining: Math.max(0, startBannerRemaining),
             finishGraceRemaining: Math.max(0, finishGraceRemaining),
@@ -631,8 +691,8 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
                     isDualShock: slot.isDualShock,
                     padIndex: slot.index,
                     color: DUO_PLAYER_COLORS[i],
-                    nextCheckpointIndex: Math.min(player.nextCheckpointIndex, DUO_CHECKPOINTS.length),
-                    checkpointTotal: DUO_CHECKPOINTS.length,
+                    nextCheckpointIndex: Math.min(player.nextCheckpointIndex, course.checkpoints.length),
+                    checkpointTotal: course.checkpoints.length,
                     finished: player.finished,
                     finishTimeMs: player.finishTimeMs,
                     rank: player.rank,
@@ -798,12 +858,18 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
         getState() {
             return {
                 phase, layout, simTimeMs, countdownRemaining, finishGraceRemaining, winner,
+                trackId: course.id, difficultyId: difficulty.id, lengthM: course.lengthM,
                 announcement: announcement ? { ...announcement } : null,
                 players: players.map(p => ({
                     index: p.index,
                     pos: p.drone.position.toArray(),
                     vel: p.drone.velocity.toArray(),
                     yaw: p.drone.rotation.y,
+                    rollAngle: p.drone.rotation.z,
+                    rollActive: p.rollActive,
+                    alignLockRemaining: p.alignLockRemaining,
+                    headingYaw: p.headingYaw ?? course.startYaw,
+                    trackS: p.trackS ?? course.startV,
                     health: p.drone.health,
                     battery: p.drone.battery,
                     propDamage: [...p.drone.propDamage],
@@ -827,14 +893,17 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
             const cur = p.drone.position;
             p.drone.resetAt(
                 { x: patch.x ?? cur.x, y: patch.y ?? cur.y, z: patch.z ?? cur.z },
-                new THREE.Euler(0, patch.yaw ?? DUO_FORWARD_YAW, 0, 'YXZ'),
+                new THREE.Euler(0, patch.yaw ?? course.startYaw, 0, 'YXZ'),
             );
             p.drone.velocity.set(patch.vx ?? 0, patch.vy ?? 0, patch.vz ?? 0);
             p.prevPosition.copy(p.drone.position);
             p.crashed = false;
             p.respawnRemainingMs = 0;
+            p.rollActive = false;
+            p.rollElapsed = 0;
+            p.alignLockRemaining = 0;
             if (typeof patch.nextCheckpoint === 'number') {
-                p.nextCheckpointIndex = Math.max(0, Math.min(DUO_CHECKPOINTS.length, patch.nextCheckpoint));
+                p.nextCheckpointIndex = Math.max(0, Math.min(course.checkpoints.length, patch.nextCheckpoint));
                 if (patch.respawn) p.lastRespawn = { ...patch.respawn };
                 refreshMarker(p);
             }
@@ -849,6 +918,7 @@ export function initDuoEngine({ canvas, hudCanvas, config = {}, onState = () => 
         startCountdown,
         finishRace,
         setLayout,
+        returnToWaiting: pauseIntoWaiting,
         dispose() {
             if (disposed) return;
             disposed = true;

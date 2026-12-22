@@ -2,6 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { initDuoEngine } from '../duo/duoEngine.js';
 import { DUO_PLAYER_COLORS } from '../duo/duoInput.js';
 import { DUO_LAYOUTS, formatDuoTime } from '../duo/duoLayout.js';
+import {
+    DUO_TRACKS, DUO_TRACK_ORDER, DUO_DEFAULT_TRACK,
+    DUO_DIFFICULTIES, DUO_DIFFICULTY_ORDER,
+} from '../duo/duoCourse.js';
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  Режим «Дуэль двух пилотов»: экранная оболочка вокруг duoEngine.
@@ -20,6 +24,26 @@ const TEXT = '#f4f9ff';
 const MUTED = 'rgba(235,246,255,0.64)';
 const DIM = 'rgba(235,246,255,0.38)';
 const LINE = 'rgba(255,255,255,0.13)';
+const CHOICE_KEY = 'fpv_duo_choice_v1';
+
+function loadDuoChoice() {
+    const fallback = { trackId: DUO_DEFAULT_TRACK, difficultyId: 'normal' };
+    try {
+        const raw = JSON.parse(localStorage.getItem(CHOICE_KEY) || 'null');
+        return {
+            trackId: raw && DUO_TRACKS[raw.trackId] ? raw.trackId : fallback.trackId,
+            difficultyId: raw && DUO_DIFFICULTIES[raw.difficultyId] ? raw.difficultyId : fallback.difficultyId,
+        };
+    } catch (e) {
+        return fallback;
+    }
+}
+
+function saveDuoChoice(trackId, difficultyId) {
+    try {
+        localStorage.setItem(CHOICE_KEY, JSON.stringify({ trackId, difficultyId }));
+    } catch (e) { /* localStorage может быть недоступен */ }
+}
 
 const STYLES = `
   .duo-root {
@@ -67,7 +91,7 @@ const STYLES = `
     background: radial-gradient(ellipse at 50% 45%, rgba(4,12,22,0.72), rgba(1,5,10,0.92));
   }
   .duo-stage {
-    width: min(900px, 100%); margin: auto; padding: 26px 28px 24px;
+    width: min(900px, 100%); margin: auto; padding: 24px 28px 22px;
     border-radius: 10px; border: 1px solid rgba(255,255,255,0.15);
     background: linear-gradient(160deg, rgba(10,22,36,0.94), rgba(4,10,18,0.96));
     box-shadow: 0 28px 90px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06);
@@ -95,7 +119,7 @@ const STYLES = `
     background: rgba(255,255,255,0.035); font-family: ${MONO}; font-size: 9.5px;
     font-weight: 600; letter-spacing: 1.1px; color: ${MUTED};
   }
-  .duo-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 19px; }
+  .duo-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
   .duo-card {
     --c: ${CYAN};
     display: flex; align-items: center; gap: 15px; min-width: 0;
@@ -126,19 +150,38 @@ const STYLES = `
   .duo-dot.wait { background: #ffb44a; box-shadow: 0 0 9px #ffb44a; animation: duo-pulse 1.2s ease-in-out infinite; }
   @keyframes duo-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
   .duo-help {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-top: 14px;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 12px;
   }
   .duo-help-item {
-    padding: 11px 12px; border: 1px solid rgba(255,255,255,0.09); border-radius: 6px;
+    padding: 9px 10px; border: 1px solid rgba(255,255,255,0.09); border-radius: 6px;
     background: rgba(255,255,255,0.028);
   }
   .duo-help-key {
-    font-family: ${MONO}; font-size: 9.5px; font-weight: 600; letter-spacing: 1px; color: ${TEXT};
-    margin-bottom: 5px;
+    font-family: ${MONO}; font-size: 9px; font-weight: 600; letter-spacing: 0.65px; color: ${TEXT};
+    margin-bottom: 4px; white-space: nowrap;
   }
-  .duo-help-text { font-size: 11.5px; line-height: 1.42; color: ${MUTED}; }
+  .duo-help-text { font-size: 11px; line-height: 1.36; color: ${MUTED}; }
+  .duo-choice-panel {
+    margin-top: 12px; padding: 10px 12px 9px; border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.10); background: rgba(255,255,255,0.028);
+  }
+  .duo-select-row {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-bottom: 8px;
+  }
+  .duo-select-label {
+    min-width: 92px; font-family: ${MONO}; font-size: 9.5px; font-weight: 600;
+    letter-spacing: 1.2px; color: ${DIM};
+  }
+  .duo-select-row .duo-chip { font-size: 10px; }
+  .duo-choice-info {
+    margin-top: 2px; font-size: 11.5px; line-height: 1.5; color: ${MUTED};
+  }
+  .duo-choice-info b {
+    font-family: ${MONO}; font-size: 10px; font-weight: 600; letter-spacing: 0.9px; color: ${TEXT};
+  }
+  .duo-choice-info span { color: ${DIM}; }
   .duo-layout-row {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 11px;
     font-family: ${MONO}; font-size: 9.5px; letter-spacing: 1.2px; color: ${DIM};
   }
   .duo-chip {
@@ -153,7 +196,7 @@ const STYLES = `
     box-shadow: inset 0 0 20px rgba(45,226,255,0.07);
   }
   .duo-start-btn {
-    width: 100%; min-height: 62px; margin-top: 16px; border-radius: 7px; cursor: pointer;
+    width: 100%; min-height: 60px; margin-top: 13px; border-radius: 7px; cursor: pointer;
     border: 1px solid ${CYAN};
     background: linear-gradient(90deg, rgba(45,226,255,0.19), rgba(255,180,74,0.19));
     color: #fff; font-family: ${MONO}; font-size: clamp(13px, 1.5vw, 17px);
@@ -221,9 +264,10 @@ const STYLES = `
     color: #fff;
   }
   .duo-result-time.dnf { font-size: 12px; color: ${MUTED}; letter-spacing: 1px; }
-  .duo-result-actions { display: grid; grid-template-columns: 1.4fr 1fr; gap: 9px; margin-top: 19px; }
+  .duo-result-actions { display: grid; grid-template-columns: 1.25fr 1fr 0.8fr; gap: 9px; margin-top: 19px; }
   .duo-result-btn {
     min-height: 52px; border-radius: 6px; cursor: pointer;
+    padding: 0 10px;
     font-family: ${MONO}; font-size: 12px; font-weight: 700; letter-spacing: 1.4px;
     transition: all .14s ease;
   }
@@ -256,6 +300,10 @@ const STYLES = `
     .duo-help { grid-template-columns: 1fr; }
     .duo-result { padding: 21px 17px 18px; }
     .duo-result-actions { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 1020px) {
+    .duo-brand { display: none; }
+    .duo-help { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-height: 700px) {
     .duo-layer { padding-top: 58px; align-items: flex-start; }
@@ -323,26 +371,38 @@ export function DuoRace({ onExit }) {
     const engineRef = useRef(null);
     const [snapshot, setSnapshot] = useState(null);
     const [layout, setLayout] = useState('columns');
+    const [trackId, setTrackId] = useState(() => loadDuoChoice().trackId);
+    const [difficultyId, setDifficultyId] = useState(() => loadDuoChoice().difficultyId);
+    // При смене трассы/сложности сцена пересоздаётся. WebGL-контекст нельзя
+    // повторно получить на том же canvas, поэтому новому движку даём новый
+    // элемент canvas (React пересоздаёт его по key до запуска эффекта).
+    const [engineKey, setEngineKey] = useState(0);
     const [error, setError] = useState(null);
     const [showStage, setShowStage] = useState(true);
     const snapshotRef = useRef(null);
+    const layoutRef = useRef(layout);
 
     useEffect(() => {
         snapshotRef.current = snapshot;
     }, [snapshot]);
 
-    // ── Движок создаётся один раз и живёт до выхода из режима ─────────────────
+    // ── Движок пересоздаётся при смене трассы/сложности (только до старта) ────
+    // Трасса — это отдельная 3D-арена со своими коллайдерами, поэтому выбор
+    // новой трассы перезапускает сцену. Сложность передаётся в движок.
     useEffect(() => {
         let alive = true;
         let engine = null;
         setError(null);
+        setSnapshot(null);
         try {
             engine = initDuoEngine({
                 canvas: canvasRef.current,
                 hudCanvas: hudRef.current,
                 config: {
                     quality: 'medium',
-                    layout: 'columns',
+                    layout: layoutRef.current,
+                    trackId,
+                    difficultyId,
                     debug: new URLSearchParams(window.location.search).has('duoDebug'),
                 },
                 onState: next => { if (alive) setSnapshot(next); },
@@ -365,12 +425,18 @@ export function DuoRace({ onExit }) {
             if (engineRef.current === engine) engineRef.current = null;
             if (engine) engine.dispose();
         };
-    }, []);
+    }, [trackId, difficultyId, engineKey]);
 
     // ── Смена расположения видов на лету ───────────────────────────────────────
     useEffect(() => {
+        layoutRef.current = layout;
         engineRef.current?.setLayout(layout);
-    }, [layout]);
+    }, [layout, trackId, difficultyId]);
+
+    // Выбор трассы и сложности запоминается между запусками режима.
+    useEffect(() => {
+        saveDuoChoice(trackId, difficultyId);
+    }, [trackId, difficultyId]);
 
     // ── Клавиатура: L — раскладка, Enter/Space — старт, R — заново ────────────
     useEffect(() => {
@@ -419,7 +485,26 @@ export function DuoRace({ onExit }) {
     };
 
     const toggleLayout = () => setLayout(v => (v === 'columns' ? 'rows' : 'columns'));
+    const chooseTrack = id => {
+        if (id === trackId) return;
+        setTrackId(id);
+        setEngineKey(k => k + 1);
+    };
+    const chooseDifficulty = id => {
+        if (id === difficultyId) return;
+        setDifficultyId(id);
+        setEngineKey(k => k + 1);
+    };
     const currentLayout = DUO_LAYOUTS[layout] || DUO_LAYOUTS.columns;
+    const trackInfo = DUO_TRACKS[trackId] || DUO_TRACKS[DUO_DEFAULT_TRACK];
+    const difficultyInfo = DUO_DIFFICULTIES[difficultyId] || DUO_DIFFICULTIES.normal;
+    const summary = trackInfo.summary;
+
+    /** Вернуться со страницы результата к выбору трассы/сложности. */
+    const changeSetup = () => {
+        engineRef.current?.returnToWaiting();
+        setShowStage(true);
+    };
 
     const result = useMemo(() => {
         if (!snapshot || snapshot.phase !== 'finished') return null;
@@ -442,6 +527,7 @@ export function DuoRace({ onExit }) {
             <style>{STYLES}</style>
 
             <canvas
+                key={`duo-gl-${engineKey}`}
                 ref={canvasRef}
                 id="duo-gl"
                 aria-label="Дуэль двух пилотов — два вида от третьего лица"
@@ -451,6 +537,7 @@ export function DuoRace({ onExit }) {
                 }}
             />
             <canvas
+                key={`duo-hud-${engineKey}`}
                 ref={hudRef}
                 id="duo-hud"
                 style={{
@@ -462,7 +549,9 @@ export function DuoRace({ onExit }) {
             {!snapshot && !error && <div className="duo-loading">ЗАПУСК АРЕНЫ…</div>}
 
             <div className="duo-topbar" data-nav-skip="1">
-                <div className="duo-brand"><i />ДУЭЛЬ ДВУХ ПИЛОТОВ</div>
+                <div className="duo-brand" title={`${trackInfo.name} · сложность ${difficultyInfo.label}`}>
+                    <i />ДУЭЛЬ · {trackInfo.shortName} · {difficultyInfo.shortLabel}
+                </div>
                 <div className="duo-top-actions">
                     <button
                         type="button"
@@ -489,17 +578,17 @@ export function DuoRace({ onExit }) {
                         <div className="duo-kicker">// НОВЫЙ РЕЖИМ · ДЛЯ ДВОИХ</div>
                         <h1 className="duo-title">ДУЭЛЬ ДВУХ ПИЛОТОВ</h1>
                         <p className="duo-sub">
-                            Длинная трасса с кольцами, окнами и стенами-змейкой. Два ребёнка,
-                            два DualShock и два вида от третьего лица. Управление простое и отзывчивое,
-                            повреждений нет — кто первым пролетит все 15 ворот?
+                            Два ребёнка, два DualShock и два вида от третьего лица. Управление простое
+                            и отзывчивое, повреждений нет. Выбери трассу и сложность — кто первым
+                            пролетит все ворота?
                         </p>
                         <div className="duo-facts">
-                            <span className="duo-fact">15 ВОРОТ</span>
-                            <span className="duo-fact">8 КОЛЕЦ</span>
-                            <span className="duo-fact">ОКНА И СТЕНЫ</span>
+                            <span className="duo-fact">{summary.checkpoints} ВОРОТ</span>
+                            <span className="duo-fact">{summary.lengthRounded} М</span>
+                            <span className="duo-fact">{summary.turns > 0 ? `${summary.turns} ПОВОРОТА` : 'ПРЯМАЯ ТРАССА'}</span>
+                            <span className="duo-fact">{summary.rings} КОЛЕЦ</span>
                             <span className="duo-fact">ПРОСТОЕ УПРАВЛЕНИЕ</span>
                             <span className="duo-fact">БЕЗ ПОВРЕЖДЕНИЙ</span>
-                            <span className="duo-fact">ВИД ОТ 3-ГО ЛИЦА</span>
                         </div>
 
                         <div className="duo-cards">
@@ -517,8 +606,57 @@ export function DuoRace({ onExit }) {
                                 <div className="duo-help-text">Вверх / вниз — выше или ниже. В центре дрон сам держит высоту.</div>
                             </div>
                             <div className="duo-help-item">
+                                <div className="duo-help-key">R1 · КУВЫРОК</div>
+                                <div className="duo-help-text">Полный оборот дрона на 360° вокруг своей оси — можно крутить прямо в полёте.</div>
+                            </div>
+                            <div className="duo-help-item">
+                                <div className="duo-help-key">L1 · СТОП И ВЫРОВНЯТЬ</div>
+                                <div className="duo-help-text">Мгновенно остановить инерцию, выровнять дрон и зависнуть на месте.</div>
+                            </div>
+                            <div className="duo-help-item">
                                 <div className="duo-help-key">OPTIONS / R3</div>
-                                <div className="duo-help-text">Вернуть дрон к последним воротам. Дрон не ломается: повреждения отключены.</div>
+                                <div className="duo-help-text">Вернуть дрон к воротам. Он не ломается: урона нет, краша тоже.</div>
+                            </div>
+                        </div>
+
+                        <div className="duo-choice-panel">
+                            <div className="duo-select-row">
+                                <span className="duo-select-label">ТРАССА</span>
+                                {DUO_TRACK_ORDER.map(id => {
+                                    const t = DUO_TRACKS[id];
+                                    return (
+                                        <button
+                                            key={id}
+                                            type="button"
+                                            className={`duo-chip${trackId === id ? ' active' : ''}`}
+                                            onClick={() => chooseTrack(id)}
+                                            title={t.description}
+                                        >
+                                            {t.shortName} · {t.summary.lengthRounded} М
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="duo-select-row">
+                                <span className="duo-select-label">СЛОЖНОСТЬ</span>
+                                {DUO_DIFFICULTY_ORDER.map(id => {
+                                    const d = DUO_DIFFICULTIES[id];
+                                    return (
+                                        <button
+                                            key={id}
+                                            type="button"
+                                            className={`duo-chip${difficultyId === id ? ' active' : ''}`}
+                                            onClick={() => chooseDifficulty(id)}
+                                            title={d.hint}
+                                        >
+                                            {d.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="duo-choice-info">
+                                <b>{trackInfo.name}</b> — {trackInfo.description}{' '}
+                                <span>Сложность «{difficultyInfo.label}»: {difficultyInfo.hint.toLowerCase()}.</span>
                             </div>
                         </div>
 
@@ -599,7 +737,10 @@ export function DuoRace({ onExit }) {
                                 disabled={!ready}
                                 onClick={startRace}
                             >
-                                ↻ ЕЩЁ РАЗ{ready ? '' : ' · НУЖНЫ ОБА ГЕЙМПАДА'}
+                                {ready ? '↻ ЕЩЁ РАЗ' : 'НУЖНЫ ОБА ГЕЙМПАДА'}
+                            </button>
+                            <button type="button" className="duo-result-btn secondary" onClick={changeSetup}>
+                                СМЕНИТЬ ТРАССУ
                             </button>
                             <button type="button" className="duo-result-btn secondary" onClick={onExit}>
                                 В МЕНЮ

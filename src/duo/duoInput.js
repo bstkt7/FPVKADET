@@ -109,8 +109,12 @@ function emptySlot() {
         lift: 0,
         throttle: 0.24,
         resetPressed: false,
+        rollPressed: false,
+        alignPressed: false,
         _prevReset: false,
         _prevCross: false,
+        _prevRoll: false,
+        _prevAlign: false,
     };
 }
 
@@ -178,8 +182,12 @@ export function createDuoInputManager({ getGamepads } = {}) {
                 slot.lift += (0 - slot.lift) * smooth;
                 slot.throttle += (0.24 - slot.throttle) * smooth;
                 slot.resetPressed = false;
+                slot.rollPressed = false;
+                slot.alignPressed = false;
                 slot._prevReset = false;
                 slot._prevCross = false;
+                slot._prevRoll = false;
+                slot._prevAlign = false;
                 continue;
             }
 
@@ -199,6 +207,15 @@ export function createDuoInputManager({ getGamepads } = {}) {
             const resetDown = buttonDown(gp, 9) || buttonDown(gp, 11);
             slot.resetPressed = resetDown && !slot._prevReset;
             slot._prevReset = resetDown;
+
+            // R1 (5) — кувырок вокруг своей оси, L1 (4) — остановить инерцию
+            // и выровнять дрон на месте. Фронты кнопок, как у остальных действий.
+            const rollDown = buttonDown(gp, 5);
+            slot.rollPressed = rollDown && !slot._prevRoll;
+            slot._prevRoll = rollDown;
+            const alignDown = buttonDown(gp, 4);
+            slot.alignPressed = alignDown && !slot._prevAlign;
+            slot._prevAlign = alignDown;
 
             // ✕ / A (0) на стартовом экране запускает обратный отсчёт.
             const crossDown = buttonDown(gp, 0);
@@ -220,7 +237,11 @@ export function createDuoInputManager({ getGamepads } = {}) {
 
     function clearEdges() {
         startEdge = false;
-        for (const slot of slots) slot.resetPressed = false;
+        for (const slot of slots) {
+            slot.resetPressed = false;
+            slot.rollPressed = false;
+            slot.alignPressed = false;
+        }
     }
 
     function getSnapshot() {

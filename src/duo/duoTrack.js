@@ -2,22 +2,23 @@ import * as THREE from 'three';
 import { createSky } from '../environment/sky.js';
 import { createGround } from '../environment/ground.js';
 import { makeTextSprite } from '../environment/textSprite.js';
-import {
-    DUO_TRACK, DUO_CHECKPOINTS, apertureRect, openingCenter, RING_RADIUS,
-} from './duoCourse.js';
+import { getDuoCourse, openingCenter } from './duoCourse.js';
+import { legWallRanges, wallSolidRects, legBoxCollider } from './duoGeometry.js';
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  Арена для режима «Дуэль двух пилотов».
 //
-//  Здесь только геометрия и коллайдеры. Вся логика заезда — в duoEngine.js.
-//  Коллайдеры — осевые коробки {cx, cy, cz, hw, hh, hd, rotY: 0}: именно такой
-//  формат читает DronePhysics.resolveCollisions().
+//  Строится по скомпилированной трассе (duoCourse.js): прямые участки и
+//  повороты на 90°. Всё позиционируется в локальных координатах участка
+//  (u — вправо, v — вперёд, y — вверх) и поворачивается вместе с ним.
+//  Коллайдеры — OBB-коробки {cx, cy, cz, hw, hh, hd, rotY}.
 // ══════════════════════════════════════════════════════════════════════════════
 
 const FLOOR_COLOR = 0x1d2b3b;
 const WALL_COLOR = 0x153955;
 const BAY_COLORS = [0x1a4b6b, 0x1b4167, 0x243c70, 0x18465f];
 const NEON = 0x57e6ff;
+const BAY_LEN = 26;
 
 function makeCheckerTexture() {
     const c = document.createElement('canvas');
@@ -40,39 +41,14 @@ function makeCheckerTexture() {
     return tex;
 }
 
-/** Прямоугольники твёрдой стены вокруг проёмов. */
-function wallSolids(cp, halfWidth, wallHeight) {
-    const xs = new Set([-halfWidth, halfWidth]);
-    for (const o of cp.openings) {
-        xs.add(Math.max(-halfWidth, Math.min(halfWidth, o.xMin)));
-        xs.add(Math.max(-halfWidth, Math.min(halfWidth, o.xMax)));
-    }
-    const sortedX = [...xs].sort((a, b) => a - b);
-    const solids = [];
-
-    for (let i = 0; i < sortedX.length - 1; i++) {
-        const xL = sortedX[i];
-        const xR = sortedX[i + 1];
-        if (xR - xL < 1e-5) continue;
-        const midX = (xL + xR) / 2;
-        const intervals = cp.openings
-            .filter(o => midX > o.xMin && midX < o.xMax)
-            .map(o => [Math.max(0, o.yMin), Math.min(wallHeight, o.yMax)])
-            .sort((a, b) => a[0] - b[0]);
-        let y = 0;
-        for (const [aLow, aHigh] of intervals) {
-            if (aLow > y + 1e-4) solids.push({ xMin: xL, xMax: xR, yMin: y, yMax: aLow });
-            y = Math.max(y, aHigh);
-        }
-        if (y < wallHeight - 1e-4) solids.push({ xMin: xL, xMax: xR, yMin: y, yMax: wallHeight });
-    }
-    return solids;
-}
-
-export function buildDuoTrack(scene, colliders, { quality = 'medium' } = {}) {
-    const { halfWidth, wallHeight, wallThickness, backZ, endZ, startZ, finishZ } = DUO_TRACK;
-    const length = endZ - backZ;
-    const centerZ = (endZ + backZ) / 2;
+export function buildDuoTrack(scene, colliders, { quality = 'medium', course } = {}) {
+    const track = course || getDuoCourse('straight');
+    const H = track.halfWidth;
+    const WH = track.wallHeight;
+    const T = track.wallThickness;
+    const { legs, checkpoints } = track;
+    const firstLeg = legs[0];
+    const lastLeg = legs[legs.length - 1];
 
     const root = new THREE.Group();
     root.name = 'duoTrack';
@@ -93,10 +69,8 @@ export function buildDuoTrack(scene, colliders, { quality = 'medium' } = {}) {
         if (!materialCache.has(key)) materialCache.set(key, new THREE.MeshBasicMaterial({ color, ...opts }));
         return materialCache.get(key);
     };
-    // Таблички и номера на трассе должны скрываться за стенами: иначе
-    // depthTest:false из makeTextSprite просвечивает подписи следующих ворот
-    // сквозь стены и засоряет вид. Метки активных ворот P1/P2, наоборот,
-    // остаются поверх геометрии — их создаёт duoEngine.js.
+    // Подписи трассы скрываются за стенами, в отличие от меток активных ворот
+    // P1/P2, которые создаёт duoEngine.js с depthTest:false.
     const depthSign = sprite => {
         sprite.material.depthTest = true;
         sprite.material.depthWrite = false;
@@ -105,20 +79,32 @@ export function buildDuoTrack(scene, colliders, { quality = 'medium' } = {}) {
         return sprite;
     };
 
-    /** Коробка по мировым границам. yMin/yMax — от земли. */
-    const addBox = (xMin, xMax, yMin, yMax, zMin, zMax, material, { collide = true, parent = root } = {}) => {
-        const w = xMax - xMin, h = yMax - yMin, d = zMax - zMin;
+    /** Коробка в локальных координатах участка (u — вправо, v — вперёд). */
+    const addLegBox = (leg, uMin, uMax, yMin, yMax, vMin, vMax, material, { collide = true, parent = root } = {}) => {
+        const w = uMax - uMin, h = yMax - yMin, d = vMax - vMin;
         if (w <= 0 || h <= 0 || d <= 0) return null;
         const mesh = new THREE.Mesh(unitBox, material);
+        const p = leg.localToWorld((uMin + uMax) / 2, (vMin + vMax) / 2, (yMin + yMax) / 2);
+        mesh.position.set(p.x, p.y, p.z);
         mesh.scale.set(w, h, d);
-        mesh.position.set((xMin + xMax) / 2, (yMin + yMax) / 2, (zMin + zMax) / 2);
+        mesh.rotation.y = leg.yaw;
         parent.add(mesh);
-        if (collide) {
-            colliders.push({
-                cx: mesh.position.x, cy: mesh.position.y, cz: mesh.position.z,
-                hw: w / 2, hh: h / 2, hd: d / 2, rotY: 0,
-            });
-        }
+        if (collide) colliders.push(legBoxCollider(leg, uMin, uMax, yMin, yMax, vMin, vMax));
+        return mesh;
+    };
+
+    /** Горизонтальная плоскость на полу, ориентированная по участку. */
+    const addFloorPlane = (leg, width, length, uCenter, vCenter, yTop, material) => {
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, length), material);
+        // Порядок YXZ: сначала наклоняем плоскость в горизонталь (X), затем
+        // поворачиваем её по курсу участка (Y). При стандартном XYZ на
+        // повороте трассы пол оказывался вертикальным.
+        mesh.rotation.order = 'YXZ';
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.rotation.y = leg.yaw;
+        const p = leg.localToWorld(uCenter, vCenter, yTop);
+        mesh.position.set(p.x, p.y, p.z);
+        root.add(mesh);
         return mesh;
     };
 
@@ -132,79 +118,98 @@ export function buildDuoTrack(scene, colliders, { quality = 'medium' } = {}) {
     scene.fog = new THREE.Fog(0xa8d8ec, 105, 540);
     scene.background = new THREE.Color(0xa8d8ec);
 
-    // ── Пол: спортивное покрытие + разметка ──────────────────────────────────
+    // ── Пол, разметка и шахматные линии старт/финиш ──────────────────────────
     const floorMat = new THREE.MeshLambertMaterial({ color: FLOOR_COLOR });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(halfWidth * 2, length), floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(0, 0.018, centerZ);
-    root.add(floor);
-
     const laneMat = lambert(0x9db7c9, 0x203040, 0.15);
-    for (let z = backZ + 2; z < endZ; z += 5) {
-        addBox(-0.07, 0.07, 0.024, 0.036, z, z + 2.3, laneMat, { collide: false });
-    }
     const edgeMat = basic(0x58e8ff);
-    addBox(-8.55, -8.42, 0.024, 0.04, backZ, endZ, edgeMat, { collide: false });
-    addBox(8.42, 8.55, 0.024, 0.04, backZ, endZ, edgeMat, { collide: false });
-
-    // Разметка-«стрелки» на полу: короткие полосы по бокам от центра.
     const arrowMat = lambert(0xf4d35e, 0x7a651a, 0.35);
-    for (let z = 8; z < finishZ - 8; z += 16) {
-        addBox(-3.2, -2.9, 0.025, 0.038, z, z + 1.7, arrowMat, { collide: false });
-        addBox(2.9, 3.2, 0.025, 0.038, z, z + 1.7, arrowMat, { collide: false });
-    }
+    legs.forEach((leg, index) => {
+        const yTop = 0.015 + index * 0.002;
+        addFloorPlane(leg, H * 2, leg.length, 0, leg.length / 2, yTop, floorMat);
+        const markY = yTop + 0.004;
+        for (let v = 3; v < leg.length - 2; v += 5) {
+            addLegBox(leg, -0.07, 0.07, markY, markY + 0.012, v, Math.min(v + 2.3, leg.length - 0.8), laneMat, { collide: false });
+        }
+        addLegBox(leg, -H + 0.42, -H + 0.55, markY, markY + 0.016, 0.2, leg.length - 0.2, edgeMat, { collide: false });
+        addLegBox(leg, H - 0.55, H - 0.42, markY, markY + 0.016, 0.2, leg.length - 0.2, edgeMat, { collide: false });
+        for (let v = 8; v < leg.length - 8; v += 16) {
+            addLegBox(leg, -3.2, -2.9, markY, markY + 0.013, v, v + 1.7, arrowMat, { collide: false });
+            addLegBox(leg, 2.9, 3.2, markY, markY + 0.013, v, v + 1.7, arrowMat, { collide: false });
+        }
+    });
 
-    // Стартовая и финишная «шахматка».
     const checkerTex = makeCheckerTexture();
     const checkerMat = new THREE.MeshBasicMaterial({ map: checkerTex });
-    const checkerGeo = new THREE.PlaneGeometry(halfWidth * 2 - 0.5, 1.55);
-    for (const z of [startZ, finishZ]) {
-        const strip = new THREE.Mesh(checkerGeo, checkerMat);
-        strip.rotation.x = -Math.PI / 2;
-        strip.position.set(0, 0.05, z);
-        root.add(strip);
-    }
+    addFloorPlane(firstLeg, H * 2 - 0.5, 1.55, 0, track.startLineV, 0.05, checkerMat);
+    addFloorPlane(legs[track.finishCp.legIndex], H * 2 - 0.5, 1.55, 0, track.finishCp.v, 0.05, checkerMat);
 
-    // ── Боковые стены-ограничители, задняя и торцевая стены ─────────────────
+    // ── Боковые стены и торцы ────────────────────────────────────────────────
     const wallMat = lambert(WALL_COLOR, 0x071522, 0.2);
-    const fullX = halfWidth + wallThickness;
-    addBox(-fullX, -halfWidth, 0, wallHeight, backZ - wallThickness, endZ + wallThickness, wallMat);
-    addBox(halfWidth, fullX, 0, wallHeight, backZ - wallThickness, endZ + wallThickness, wallMat);
-    addBox(-fullX, fullX, 0, wallHeight, backZ - wallThickness, backZ, wallMat);
-    addBox(-fullX, fullX, 0, wallHeight, endZ, endZ + wallThickness, wallMat);
+    legs.forEach((leg, index) => {
+        const ranges = legWallRanges(track, index);
+        if (ranges.left.end > ranges.left.start) {
+            addLegBox(leg, -H - T, -H, 0, WH, ranges.left.start, ranges.left.end, wallMat);
+        }
+        if (ranges.right.end > ranges.right.start) {
+            addLegBox(leg, H, H + T, 0, WH, ranges.right.start, ranges.right.end, wallMat);
+        }
+    });
+    addLegBox(firstLeg, -H - T, H + T, 0, WH, -T, 0, wallMat);
+    addLegBox(lastLeg, -H - T, H + T, 0, WH, lastLeg.length, lastLeg.length + T, wallMat);
 
-    // Цветные секции и неоновые линии на внутренних сторонах стен.
-    const BAY_LEN = 26;
-    let bay = 0;
-    for (let z = backZ; z < endZ; z += BAY_LEN, bay++) {
-        const zMax = Math.min(endZ, z + BAY_LEN);
-        const bayMat = lambert(BAY_COLORS[bay % BAY_COLORS.length], 0x0a1b30, 0.35);
-        addBox(-halfWidth, -halfWidth + 0.045, 0.2, wallHeight - 0.4, z + 0.12, zMax - 0.12, bayMat, { collide: false });
-        addBox(halfWidth - 0.045, halfWidth, 0.2, wallHeight - 0.4, z + 0.12, zMax - 0.12, bayMat, { collide: false });
-    }
+    // ── Цветные секции и неоновые линии на внутренних сторонах стен ──────────
     const neonMat = basic(NEON);
     const warmNeonMat = basic(0xffe27a);
-    for (const x of [-halfWidth + 0.075, halfWidth - 0.075]) {
-        const xL = x < 0 ? x - 0.045 : x - 0.045;
-        addBox(xL, xL + 0.09, 8.1, 8.23, backZ + 0.1, endZ - 0.1, neonMat, { collide: false });
-        addBox(xL, xL + 0.09, 16.1, 16.23, backZ + 0.1, endZ - 0.1, neonMat, { collide: false });
-        addBox(xL, xL + 0.11, wallHeight - 0.32, wallHeight - 0.14, backZ, endZ, warmNeonMat, { collide: false });
-    }
-    for (let z = backZ + BAY_LEN; z < endZ; z += BAY_LEN) {
-        addBox(-halfWidth + 0.03, -halfWidth + 0.11, 0, wallHeight, z - 0.08, z + 0.08, neonMat, { collide: false });
-        addBox(halfWidth - 0.11, halfWidth - 0.03, 0, wallHeight, z - 0.08, z + 0.08, neonMat, { collide: false });
+    let bay = 0;
+    legs.forEach((leg, index) => {
+        const ranges = legWallRanges(track, index);
+        for (const side of ['left', 'right']) {
+            const range = ranges[side];
+            if (range.end <= range.start) continue;
+            const bayStart = Math.floor(range.start / BAY_LEN) * BAY_LEN;
+            for (let v = bayStart; v < range.end; v += BAY_LEN) {
+                const va = Math.max(v + 0.12, range.start + 0.06);
+                const vb = Math.min(v + BAY_LEN - 0.12, range.end - 0.06);
+                if (vb - va < 0.3) continue;
+                const bayMat = lambert(BAY_COLORS[bay++ % BAY_COLORS.length], 0x0a1b30, 0.35);
+                if (side === 'left') addLegBox(leg, -H, -H + 0.045, 0.2, WH - 0.4, va, vb, bayMat, { collide: false });
+                else addLegBox(leg, H - 0.045, H, 0.2, WH - 0.4, va, vb, bayMat, { collide: false });
+            }
+            const uMin = side === 'left' ? -H + 0.03 : H - 0.12;
+            const uMax = side === 'left' ? -H + 0.12 : H - 0.03;
+            addLegBox(leg, uMin, uMax, 8.1, 8.23, range.start + 0.08, range.end - 0.08, neonMat, { collide: false });
+            addLegBox(leg, uMin, uMax, 16.1, 16.23, range.start + 0.08, range.end - 0.08, neonMat, { collide: false });
+            addLegBox(leg, side === 'left' ? -H + 0.03 : H - 0.14, side === 'left' ? -H + 0.14 : H - 0.03,
+                WH - 0.32, WH - 0.14, range.start + 0.08, range.end - 0.08, warmNeonMat, { collide: false });
+        }
+        for (let v = BAY_LEN; v < leg.length - 2; v += BAY_LEN) {
+            addLegBox(leg, -H + 0.03, -H + 0.11, 0, WH, v - 0.08, v + 0.08, neonMat, { collide: false });
+            addLegBox(leg, H - 0.11, H - 0.03, 0, WH, v - 0.08, v + 0.08, neonMat, { collide: false });
+        }
+    });
+
+    // ── Таблички с метражом на стенах ─────────────────────────────────────────
+    for (let dist = 100; dist < track.lengthM - 20; dist += 100) {
+        for (const side of [-1, 1]) {
+            const sign = depthSign(makeTextSprite(`${dist} м`, '#e8fbff', 'rgba(8,25,42,0.84)', 0.84));
+            const p = track.pointAtS(track.startV + dist, side * (H - 0.45), 12.6);
+            sign.position.set(p.x, p.y, p.z);
+            root.add(sign);
+        }
     }
 
-    // ── Кольца и стены с проёмами ────────────────────────────────────────────
+    // ── Кольца, стены с окнами/воротами, финиш ────────────────────────────────
     const trimMat = lambert(0xf7fbff, 0xdceeff, 0.75);
     const darkTrimMat = lambert(0x102234, 0x06101c, 0.4);
     const ringGeoCache = new Map();
     const ringObjects = [];
 
-    for (const cp of DUO_CHECKPOINTS) {
+    for (const cp of checkpoints) {
+        const leg = legs[cp.legIndex];
         if (cp.kind === 'ring') {
             const group = new THREE.Group();
-            group.position.set(cp.x, cp.y, cp.z);
+            group.position.set(cp.center.x, cp.center.y, cp.center.z);
+            group.rotation.y = leg.yaw;
             root.add(group);
             if (!ringGeoCache.has(cp.radius)) {
                 ringGeoCache.set(cp.radius, new THREE.TorusGeometry(cp.radius, 0.17, 12, 48));
@@ -212,118 +217,86 @@ export function buildDuoTrack(scene, colliders, { quality = 'medium' } = {}) {
             const ringMat = new THREE.MeshLambertMaterial({
                 color: cp.color, emissive: cp.color, emissiveIntensity: 1.15,
             });
-            const ring = new THREE.Mesh(ringGeoCache.get(cp.radius), ringMat);
-            group.add(ring);
+            group.add(new THREE.Mesh(ringGeoCache.get(cp.radius), ringMat));
 
-            // Внешний полупрозрачный ореол, чтобы кольцо читалось издалека.
             const haloMat = new THREE.MeshBasicMaterial({
                 color: cp.color, transparent: true, opacity: 0.22, depthWrite: false,
             });
-            const halo = new THREE.Mesh(
-                new THREE.TorusGeometry(cp.radius + 0.18, 0.06, 8, 48),
-                haloMat,
-            );
+            const halo = new THREE.Mesh(new THREE.TorusGeometry(cp.radius + 0.18, 0.06, 8, 48), haloMat);
             group.add(halo);
 
             const num = depthSign(makeTextSprite(String(cp.id).padStart(2, '0'), '#ffffff', 'rgba(6,20,38,0.9)', 0.86));
             num.position.set(0, cp.radius + 0.95, 0);
             group.add(num);
 
-            // Маленькие светящиеся метки по бокам кольца подсказывают плоскость прохода.
-            for (const sx of [-1, 1]) {
+            for (const su of [-1, 1]) {
                 const tick = new THREE.Mesh(
                     new THREE.BoxGeometry(0.12, 0.8, 0.12),
                     new THREE.MeshBasicMaterial({ color: cp.color }),
                 );
-                tick.position.set(sx * (cp.radius + 0.42), 0, 0);
+                tick.position.set(su * (cp.radius + 0.42), 0, 0);
                 group.add(tick);
             }
-            ringObjects.push({ group, ring, ringMat, halo, baseScale: 1 });
+            ringObjects.push({ group, ringMat, halo });
             continue;
         }
 
         if (cp.kind === 'finish') {
             const label = depthSign(makeTextSprite('ФИНИШ', '#ffffff', 'rgba(215,38,96,0.95)', 1.95));
-            label.position.set(0, 11.2, finishZ - 1.2);
+            const lp = leg.localToWorld(0, cp.v, 11.2);
+            label.position.set(lp.x, lp.y, lp.z);
             root.add(label);
             const postMat = new THREE.MeshLambertMaterial({
                 color: 0xffe27a, emissive: 0xffc83d, emissiveIntensity: 1.3,
             });
-            for (const sx of [-1, 1]) {
-                const post = new THREE.Mesh(new THREE.BoxGeometry(0.34, 10.2, 0.34), postMat);
-                post.position.set(sx * (halfWidth - 0.65), 5.1, finishZ);
-                root.add(post);
+            for (const side of [-1, 1]) {
+                const uCenter = side * (H - 0.65);
+                addLegBox(leg, uCenter - 0.17, uCenter + 0.17, 0, 10.2, cp.v - 0.17, cp.v + 0.17, postMat, { collide: false });
                 const cap = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 12), postMat);
-                cap.position.set(sx * (halfWidth - 0.65), 10.4, finishZ);
+                const cpPos = leg.localToWorld(uCenter, cp.v, 10.4);
+                cap.position.set(cpPos.x, cpPos.y, cpPos.z);
                 root.add(cap);
             }
             continue;
         }
 
-        // Стена с проёмами (window / gates).
-        const zMin = cp.z - 0.75;
-        const zMax = cp.z + 0.75;
+        // Стена с проёмами (window / gates) в локальных координатах участка.
+        const vMin = cp.v - 0.75;
+        const vMax = cp.v + 0.75;
         const wallFaceMat = new THREE.MeshLambertMaterial({
             color: cp.color, emissive: cp.color, emissiveIntensity: 0.13,
         });
-        const solids = wallSolids(cp, halfWidth, wallHeight);
+        const solids = wallSolidRects(cp.openings, H, WH);
         for (const s of solids) {
-            addBox(s.xMin, s.xMax, s.yMin, s.yMax, zMin, zMax, wallFaceMat);
+            addLegBox(leg, s.uMin, s.uMax, s.yMin, s.yMax, vMin, vMax, wallFaceMat);
         }
 
-        // Рамки проёмов: с обеих сторон стены, снаружи контура окна.
         const frameT = 0.26;
         for (const o of cp.openings) {
-            const rectO = apertureRect(o);
-            for (const faceZ of [zMin - 0.07, zMax]) {
-                const zf = faceZ;
-                const zb = faceZ + 0.07;
-                addBox(rectO.xMin - frameT, rectO.xMax + frameT, rectO.yMax, rectO.yMax + frameT,
-                    zf, zb, trimMat, { collide: false });
-                if (rectO.yMin > 0.35) {
-                    addBox(rectO.xMin - frameT, rectO.xMax + frameT, Math.max(0, rectO.yMin - frameT), rectO.yMin,
-                        zf, zb, trimMat, { collide: false });
+            for (const faceV of [vMin - 0.07, vMax]) {
+                const va = faceV, vb = faceV + 0.07;
+                addLegBox(leg, o.uMin - frameT, o.uMax + frameT, o.yMax, o.yMax + frameT, va, vb, trimMat, { collide: false });
+                if (o.yMin > 0.35) {
+                    addLegBox(leg, o.uMin - frameT, o.uMax + frameT, Math.max(0, o.yMin - frameT), o.yMin, va, vb, trimMat, { collide: false });
                 }
-                addBox(rectO.xMin - frameT, rectO.xMin, rectO.yMin, rectO.yMax,
-                    zf, zb, trimMat, { collide: false });
-                addBox(rectO.xMax, rectO.xMax + frameT, rectO.yMin, rectO.yMax,
-                    zf, zb, trimMat, { collide: false });
+                addLegBox(leg, o.uMin - frameT, o.uMin, o.yMin, o.yMax, va, vb, trimMat, { collide: false });
+                addLegBox(leg, o.uMax, o.uMax + frameT, o.yMin, o.yMax, va, vb, trimMat, { collide: false });
             }
         }
 
-        // Тёмные «щеки» по бокам стены для объёма.
-        for (const sx of [-1, 1]) {
-            addBox(sx < 0 ? -halfWidth : halfWidth - 0.28, sx < 0 ? -halfWidth + 0.28 : halfWidth,
-                0, wallHeight, zMin - 0.18, zMax + 0.18, darkTrimMat, { collide: false });
-        }
+        // Тёмные торцевые «щеки» стены для объёма.
+        addLegBox(leg, -H, -H + 0.28, 0, WH, vMin - 0.18, vMax + 0.18, darkTrimMat, { collide: false });
+        addLegBox(leg, H - 0.28, H, 0, WH, vMin - 0.18, vMax + 0.18, darkTrimMat, { collide: false });
 
-        // Табличка над проёмом / перед стеной.
-        let signX = 0;
-        if (cp.openings.length === 1) signX = openingCenter(cp.openings[0]).x;
-        const first = cp.openings[0];
-        const firstC = openingCenter(first);
-        const fullHeightGap = cp.openings.length === 1 && firstC.h > 12;
-        const signY = fullHeightGap ? 9.7 : Math.max(7.8, first.yMax + 1.9);
+        const firstC = openingCenter(cp.openings[0]);
+        const fullGap = cp.openings.length === 1 && firstC.h > 12;
+        const signY = fullGap ? 9.7 : Math.max(7.8, cp.openings[0].yMax + 1.9);
+        const signU = cp.openings.length === 1 ? firstC.u : 0;
         const sign = depthSign(makeTextSprite(cp.label, cp.colorCss, 'rgba(4,12,24,0.92)', 1.04));
-        sign.position.set(signX, signY, zMin - 0.95);
+        const sp = leg.localToWorld(signU, cp.v - 0.95, signY);
+        sign.position.set(sp.x, sp.y, sp.z);
         root.add(sign);
     }
 
-    // Пара контрольных вех на стенах: помогают чувствовать длину трассы.
-    for (const dist of [100, 200, 300]) {
-        const spr = depthSign(makeTextSprite(`${dist} м`, '#e8fbff', 'rgba(8,25,42,0.84)', 0.84));
-        spr.position.set(-halfWidth + 0.45, 12.6, dist);
-        root.add(spr);
-        const sprR = depthSign(makeTextSprite(`${dist} м`, '#e8fbff', 'rgba(8,25,42,0.84)', 0.84));
-        sprR.position.set(halfWidth - 0.45, 12.6, dist);
-        root.add(sprR);
-    }
-
-    return {
-        root,
-        ringObjects,
-        bounds: { halfWidth, wallHeight, backZ, endZ, startZ, finishZ },
-    };
+    return { root, ringObjects };
 }
-
-export { RING_RADIUS };

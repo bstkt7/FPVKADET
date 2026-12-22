@@ -343,7 +343,12 @@ export class DronePhysics {
         const R = 0.6;
 
         for (const c of colliders) {
-            const cos = Math.cos(-c.rotY), sin = Math.sin(-c.rotY);
+            // Коллайдер повёрнут вместе с участком трассы. Переводим точку в
+            // локальные оси коробки (R_y(-rotY)), а толчок — обратно (R_y(rotY)).
+            // Для rotY = 0/π это совпадает с прежним поведением; для поворотов
+            // трассы на 90° иначе стены толкали бы дрон не в ту сторону.
+            const rot = c.rotY || 0;
+            const cos = Math.cos(rot), sin = Math.sin(rot);
             const dx = p.x - c.cx, dz = p.z - c.cz;
 
             const lx = cos * dx - sin * dz;
@@ -361,10 +366,9 @@ export class DronePhysics {
             else if (oy < ox && oy < oz) ny = Math.sign(ly) * oy;
             else nz = Math.sign(lz) * oz;
 
-            const cosF = Math.cos(c.rotY), sinF = Math.sin(c.rotY);
-            p.x += cosF * nx - sinF * nz;
+            p.x += cos * nx + sin * nz;
             p.y += ny;
-            p.z += sinF * nx + cosF * nz;
+            p.z += -sin * nx + cos * nz;
 
             const impactSpeed = Math.abs(ny) > 0
                 ? Math.abs(this.velocity.y)
@@ -813,25 +817,40 @@ export class DronePhysics {
      * сразу набирает нужную скорость.
      *
      * @param {number} dt
-     * @param {{advance?: number, strafe?: number, lift?: number}} input
+     * @param {{advance?: number, strafe?: number, lift?: number, roll?: number, headingYaw?: number}} input
      *        advance > 0 — вперёд, strafe > 0 — вправо по экрану, lift > 0 — вверх;
-     *        каждое значение в диапазоне [-1..1].
+     *        каждое значение в диапазоне [-1..1]; roll — дополнительный
+     *        визуальный оборот вокруг продольной оси в радианах (трюк R1);
+     *        headingYaw — курс камеры/трассы (по умолчанию π, взгляд в +Z).
      * @param {Array} colliders — препятствия в формате resolveCollisions().
+     * @param {number} speedScale — множитель максимальных скоростей (сложность).
      */
-    updateAssistedFlight(dt, input = {}, colliders = []) {
+    updateAssistedFlight(dt, input = {}, colliders = [], speedScale = 1) {
         if (!(dt > 0)) return;
         const cfg = SIMPLE_FLIGHT;
         const clamp1 = v => THREE.MathUtils.clamp(Number(v) || 0, -1, 1);
         const advance = clamp1(input.advance);
         const strafe = clamp1(input.strafe);
         const lift = clamp1(input.lift);
+        const extraRoll = Number(input.roll) || 0;
+        const headingYaw = Number.isFinite(Number(input.headingYaw)) ? Number(input.headingYaw) : Math.PI;
+        const speed = THREE.MathUtils.clamp(Number(speedScale) || 1, 0.4, 1.7);
 
-        // Взгляд камеры направлен в +Z, поэтому «вправо по экрану» — это -X.
-        const targetVx = -strafe * cfg.maxStrafeSpeed;
-        const targetVz = advance >= 0
+        // Оси управления всегда привязаны к взгляду камеры/курсу трассы:
+        // local forward = (-sin(yaw), -cos(yaw)), local right = (cos(yaw), -sin(yaw)).
+        // На прямой yaw = π, поэтому вперёд — +Z, вправо — -X; на повороте
+        // камера и оси плавно поворачиваются вместе с трассой.
+        const forwardX = -Math.sin(headingYaw);
+        const forwardZ = -Math.cos(headingYaw);
+        const rightX = Math.cos(headingYaw);
+        const rightZ = -Math.sin(headingYaw);
+        const forwardSpeed = (advance >= 0
             ? advance * cfg.maxForwardSpeed
-            : advance * cfg.maxBackwardSpeed;
-        let targetVy = lift * cfg.maxLiftSpeed;
+            : advance * cfg.maxBackwardSpeed) * speed;
+        const sideSpeed = strafe * cfg.maxStrafeSpeed * speed;
+        const targetVx = forwardX * forwardSpeed + rightX * sideSpeed;
+        const targetVz = forwardZ * forwardSpeed + rightZ * sideSpeed;
+        let targetVy = lift * cfg.maxLiftSpeed * speed;
 
         // У потолка подъём мягко гаснет: сквозь верх стен-ограничителей не улететь.
         if (this.position.y >= cfg.maxAltitude && targetVy > 0) targetVy = 0;
@@ -845,11 +864,13 @@ export class DronePhysics {
         this.velocity.y += (targetVy - this.velocity.y) * k;
         this.velocity.z += (targetVz - this.velocity.z) * k;
 
-        // Небольшой визуальный наклон в сторону движения. Курс всегда +Z
-        // (yaw = π), поэтому управлять рысканьем не нужно — камера стабильна.
-        const pitch = -clamp1(this.velocity.z / cfg.maxForwardSpeed) * cfg.pitchTilt;
-        const bank = clamp1(this.velocity.x / cfg.maxStrafeSpeed) * cfg.bankTilt;
-        this._eulerLocal.set(pitch, Math.PI, bank, 'YXZ');
+        // Небольшой визуальный наклон в сторону движения. Курс задаёт трасса
+        // (headingYaw), поэтому управлять рысканьем вручную не нужно.
+        const forwardVel = this.velocity.x * forwardX + this.velocity.z * forwardZ;
+        const sideVel = this.velocity.x * rightX + this.velocity.z * rightZ;
+        const pitch = -clamp1(forwardVel / (cfg.maxForwardSpeed * speed)) * cfg.pitchTilt;
+        const bank = clamp1(sideVel / (cfg.maxStrafeSpeed * speed)) * cfg.bankTilt + extraRoll;
+        this._eulerLocal.set(pitch, headingYaw, bank, 'YXZ');
         this.quaternion.setFromEuler(this._eulerLocal);
         this._updateWorldVectors();
 
